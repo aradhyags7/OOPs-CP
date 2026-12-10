@@ -1,150 +1,59 @@
-# Firewall Rule Engine & Control Center (C++17 + React + TypeScript)
+# Firewall Rule Engine & Control Center
 
-A second-year Computer Engineering Object-Oriented Programming (OOP) project demonstrating a high-performance **Firewall Rule Engine implemented in Modern C++17** paired with a professional browser-based **Firewall Control Center** built with **React, TypeScript, and Tailwind CSS**.
+An educational firewall simulator with a C++17 rule engine and a browser control center. The engine evaluates synthetic IPv4 packets using source and destination addresses, CIDR prefixes, ports, protocol, and direction.
 
----
+## Start the control center
 
-## 1. System Architecture
+From the project directory on Windows:
 
-```
-+-----------------------------------------------------------------------+
-|            Frontend: React 18 + TypeScript + Tailwind CSS             |
-|         Vite Dev Server (http://127.0.0.1:5173)                       |
-|         - Recharts Analytics, Lucide React, Restrained Light Palette  |
-|         - Overview, Rules, Packet Inspector, Audit Logs, Simulations  |
-+-----------------------------------------------------------------------+
-                                  │ HTTP REST API (JSON)
-                                  ▼
-+-----------------------------------------------------------------------+
-|             Backend: Local FastAPI Adapter (backend/app.py)           |
-|         Uvicorn Loopback Server (http://127.0.0.1:8000)               |
-|         - Thread-safe mutex lock preventing engine subprocess races   |
-|         - Reads authoritative C++ persistent state & sample_rules.conf|
-|         - Streams decision records from firewall_decisions.csv        |
-+-----------------------------------------------------------------------+
-                                  │ Native Process CLI Bridge
-                                  ▼
-+-----------------------------------------------------------------------+
-|             Core Engine: Modern C++17 Firewall Rule Engine            |
-|         firewall.exe (--json-inspect, --json-rules, --json-stats)     |
-|         - RuleManager: Priority-ordered Access Control Lists          |
-|         - FirewallEngine: First Terminal Verdict Wins, Default Deny   |
-|         - State Persistence: state/engine_stats.conf & conf files     |
-|         - Polymorphic RuleCondition: IPCondition, PortCondition, etc. |
-+-----------------------------------------------------------------------+
-```
-
----
-
-## 2. State Persistence Model
-
-The C++ engine is the **single source of truth** across the entire stack:
-1. **Firewall Policies (`rules/sample_rules.conf`)**:
-   - Persists all security rules (ID, priority, enabled status, action, name, and matching conditions).
-   - Any rule addition, condition edit, priority re-sorting, toggle, or deletion immediately updates this configuration via `ConfigurationManager::saveConfiguration()`.
-2. **Cumulative Statistics (`state/engine_stats.conf`)**:
-   - Authoritative cumulative packet counters (total, allowed, blocked, rejected, default hits, logging events, bytes) and per-rule hit tallies.
-   - Automatically loaded and updated across individual packet evaluations and batch simulation runs.
-3. **Audit Decision Records (`firewall_decisions.csv`)**:
-   - Real-time audit trail of every terminal decision reached by `FirewallEngine::processPacket()`.
-   - Read by the dashboard for the 6 newest decisions table and by the Audit Logs page with full multi-field filtering.
-
----
-
-## 3. Quick Start
-
-### Option A: One-Click Launch (Recommended)
-From PowerShell:
 ```powershell
 .\run_control_center.bat
 ```
-From Command Prompt:
-```cmd
-run_control_center.bat
-```
-This script will:
-1. Compile the C++ engine (`firewall.exe`) and unit test suite (`test_engine.exe`) if not present.
-2. Start the local Python FastAPI adapter on `http://127.0.0.1:8000`.
-3. Start the Vite React development server on `http://127.0.0.1:5173`.
-4. Automatically open `http://127.0.0.1:5173/` in your default web browser.
 
-### Option B: Manual Startup
+The launcher checks the toolchain, rebuilds the engine if its sources changed, builds the frontend, and opens [Firewall Control Center](http://127.0.0.1:8000/) once the server is ready. If port 8000 is busy, the launcher opens a free local port and prints its address. Keep the terminal open during the demo.
 
-#### Step 1: Compile the C++ Engine & Tests
-```cmd
-.\build.bat
-```
-Run the automated test suite (16/16 unit tests):
-```cmd
-.\test_engine.exe
-```
+Install GCC with C++17 support, Node.js with npm, and Python before the first launch. Install the Python dependencies with `python -m pip install fastapi uvicorn`. The launcher installs the locked Node dependencies if they are missing. After setup, the dashboard and all scenarios run locally.
 
-#### Step 2: Start the Backend API Adapter
-```cmd
-python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
-```
-Interactive Swagger API documentation is available at `http://127.0.0.1:8000/docs`.
+## Three-minute presentation
 
-#### Step 3: Start the React Frontend Dashboard
-```cmd
-cd frontend
-npm run dev
-```
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173) in your browser.
+| Show | What to point out |
+| --- | --- |
+| **Overview → Inspect a packet → HTTPS** | With the supplied policy, TCP destination port 443 matches rule #40. Expand a missed rule to see the conditions the engine checked before stopping at the first failure. |
+| **Packet Inspector → Telnet → Inspect packet** | Rule #10 logs the packet and evaluation continues. Rule #20 rejects it. **Audit Logs** shows the resulting terminal decision. |
+| **Packet Inspector → ICMP ping → Inspect packet** | No terminal rule matches, so the default policy blocks the sample packet. |
+| **Simulations → Overlapping rules → Run scenario** | The inputs are identical. The host allow rule wins first. Moving the subnet block rule to priority 5 changes the verdict. |
+| **Benchmarks → Match position → Run study** | The same allow rule moves from position 1 to 128. Every packet is still allowed. Compare the rule visits and median time to show the cost of traversal. |
+| **Benchmarks → Packet volume → Run study** | Switch between batch time and throughput. A larger batch can take longer while evaluating a similar number of packets per second. |
 
----
+Use **Configuration rollback** for a short demonstration of validating a policy before replacing the active rules. The rule editor supports source and destination IPv4/CIDR, single ports and port ranges, protocol, and direction. Lower priority values run first. Every condition in a rule must match.
 
-## 3. Dashboard Features (Matching Reference Screenshot)
+## How it works
 
-1. **Overview Dashboard**:
-   - **Summary Cards**: Real-time totals for Total Packets, Allowed (with % and green progress bar), Blocked (with % and red progress bar), and Rejected (with % and amber progress bar).
-   - **Packet Decisions Donut Chart**: Rendered with Recharts, displaying distribution of verdicts, total packet count in the center, and interactive tooltips.
-   - **Top Rules by Hits Bar Chart**: Vertical bar chart highlighting most frequently matched rules with direct links to rule configuration.
-   - **Recent Packet Decisions Table**: Live audit feed displaying time, source/destination IP and port, transport protocol, rule ID, and colored verdict badges (`ALLOW`, `BLOCK`, `REJECT`).
+React sends requests to FastAPI, which invokes the C++ engine through its JSON CLI. Packet Inspector renders the actual traversal recorded by the engine. The first matching ALLOW, BLOCK, or REJECT rule determines the verdict. LOG records the event and continues evaluation.
 
-2. **Rules Management**:
-   - View all active security policies loaded from `rules/sample_rules.conf`.
-   - Modify numerical priorities (automatic re-sorting via `std::stable_sort`).
-   - Enable / disable rules with instant state persistence.
-   - Add new security policies with CIDR prefix masks, port ranges, protocols, and directions.
-   - Delete rules with confirmation.
+| File | Purpose |
+| --- | --- |
+| `rules/sample_rules.conf` | Active policy, including rule order, enabled states and conditions |
+| `state/engine_stats.conf` | Cumulative dashboard counters and rule hits |
+| `firewall_decisions.csv` | Terminal decisions for the dashboard and audit view |
+| `firewall_audit.log` | Readable engine log, including non-terminal LOG events |
 
-3. **Simulated Packet Inspector**:
-   - Test synthetic packets against the live C++ engine without altering OS networking.
-   - 1-click test scenarios for HTTPS Web (443), DNS (53), Telnet (23), Office Subnet, Rogue Subnet, and Ping.
-   - Live verdict card displaying exact decision, matched rule, specific reason, and non-terminal log taps.
+Scenarios run in an isolated engine process. A–E use their own policies, F checks the saved configuration using a malformed fixture, and G benchmarks the saved policy. Scenario results stay in the lab. The benchmark times the packet evaluation loop with audit output disabled, after the packet batch has been generated.
 
-4. **Audit Logs**:
-   - Structured search and filtering across all evaluated packets.
-   - Filter by verdict (`ALLOW`, `BLOCK`, `REJECT`) or protocol (`TCP`, `UDP`, `ICMP`).
-   - One-click CSV export.
+## Benchmark studies
 
-5. **Demonstration Scenarios & Benchmark**:
-   - Live execution of Scenarios A through G directly inside the browser.
-   - Scenario G: 50,000 packets batch benchmark displaying empirical throughput (~1.98 Mpps) and verdict breakdown.
+| Study | What changes | What is held fixed |
+| --- | --- | --- |
+| Packet volume | Four batch sizes, from one fifth to twice the base count | Saved policy and the seeded traffic sequence |
+| Rule count | 8, 32, 128, or 256 rules | Packets and an allow rule reached at the end |
+| Match position | Terminal match at position 1, 64, or 128 | The same 128 rules and packets |
+| Conditions per rule | One to four matching conditions | One rule and repeated HTTPS packets |
+| Traffic profile | Mixed traffic or repeated HTTPS, DNS, Telnet, or ICMP | Saved policy and packet count |
 
----
+Each case is warmed up and timed in 3, 5, or 7 trials with the order rotated between trials. The performance chart reports the median with observed min–max whiskers. Throughput is measured in million packets per second (Mpps). The rule and condition counts come from a separate pass, outside the timed loop. The verdict graph shows whether an observed speed difference came with a change in filtering outcomes. **Export trial CSV** downloads the raw times, counts, and verdict totals.
 
-## 4. Academic Documentation & Viva Defense
+## Development and validation
 
-Complete documentation files are generated and ready for faculty submission:
-
-- **[`Firewall_Rule_Engine_Project_Documentation.md`](file:///c:/Users/ASUS/OneDrive/Desktop/OOP%20CP/Firewall_Rule_Engine_Project_Documentation.md)**: Complete 13-section formal technical documentation.
-- **[`OOP_Concepts_and_Architecture.md`](file:///c:/Users/ASUS/OneDrive/Desktop/OOP%20CP/OOP_Concepts_and_Architecture.md)**: Object-Oriented design principles manual with UML diagrams and viva Q&A.
-- **[`Research_Gap_and_Methodology.md`](file:///c:/Users/ASUS/OneDrive/Desktop/OOP%20CP/Research_Gap_and_Methodology.md)**: Tripartite gap model and 11-phase development lifecycle.
-- **[`pdf/`](file:///c:/Users/ASUS/OneDrive/Desktop/OOP%20CP/pdf/)**: Publication-grade compiled PDF documents.
-
----
-
-## 5. Technology Stack Summary
-
-| Subsystem | Technology | Purpose |
-| :--- | :--- | :--- |
-| **Core Firewall Engine** | Modern C++17 | Packet inspection, CIDR bitmask arithmetic, rule prioritization, default-deny enforcement |
-| **Build System** | MinGW-w64 GCC 16.1.0 / CMake | Fast zero-dependency C++ compilation (`-O2 -Wall -Wextra`) |
-| **API Adapter** | Python 3.14 + FastAPI + Uvicorn | Local REST bridge between browser and C++ executable |
-| **Frontend Framework** | React 18 + TypeScript | UI state management and strict typing |
-| **Frontend Tooling** | Vite | Ultra-fast bundling, HMR, and proxying |
-| **Styling** | Tailwind CSS v3 | Restrained light theme matching reference visual design |
-| **Visualizations** | Recharts | Donut chart and Top Rules vertical bar chart |
-| **Icons** | Lucide React | Professional stroke icons matching reference interface |
+- Build the interactive engine and C++ unit tests with `.uild.bat`. Run `.irewall.exe` for the CLI and `.	est_engine.exe` for the tests. The tests emit audit files in their working directory.
+- For frontend development, start `python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000` in the project directory and `npm run dev` in `frontend/`. The development UI is at [port 5173](http://127.0.0.1:5173/) and the [API documentation](http://127.0.0.1:8000/docs) is at port 8000.
+- The [technical write-up](Firewall_Rule_Engine_Project_Documentation.md), [OOP notes and viva guide](OOP_Concepts_and_Architecture.md), [research methodology](Research_Gap_and_Methodology.md), and [PDF versions](pdf/) accompany the simulator.

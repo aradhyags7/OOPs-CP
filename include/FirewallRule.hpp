@@ -15,6 +15,11 @@ enum class ActionType {
     LOG
 };
 
+struct ConditionEvaluation {
+    std::string description;
+    bool matched;
+};
+
 class FirewallRule {
 private:
     int id{0};
@@ -34,7 +39,8 @@ public:
     FirewallRule& operator=(const FirewallRule&) = delete;
 
     void addCondition(std::unique_ptr<RuleCondition> cond);
-    bool matches(const Packet& pkt) const;
+    bool matches(const Packet& pkt, std::vector<ConditionEvaluation>* trace = nullptr,
+                 uint64_t* conditionsChecked = nullptr) const;
 
     int getId() const noexcept { return id; }
     int getPriority() const noexcept { return priority; }

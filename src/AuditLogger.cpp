@@ -55,6 +55,9 @@ bool AuditLogger::initialize(const std::string& logFilename, const std::string& 
 
 void AuditLogger::logTerminalDecision(const Packet& pkt, Decision dec, int ruleId,
                                      const std::string& ruleName, const std::string& reason) {
+    if (!enableConsole && (!enableFile || !logFile.is_open()) && (!enableCsv || !csvFile.is_open())) {
+        return;
+    }
     std::string ts = getTimestampString();
     std::string decStr = decisionToString(dec);
 
@@ -97,6 +100,9 @@ void AuditLogger::logTerminalDecision(const Packet& pkt, Decision dec, int ruleI
 }
 
 void AuditLogger::logNonTerminalTap(const Packet& pkt, int ruleId, const std::string& ruleName) {
+    if (!enableConsole && (!enableFile || !logFile.is_open())) {
+        return;
+    }
     std::string ts = getTimestampString();
 
     if (enableConsole) {

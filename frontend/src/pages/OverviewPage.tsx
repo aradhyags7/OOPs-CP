@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileText, CheckCircle2, Ban, AlertTriangle } from 'lucide-react';
+import { Activity, ArrowRight, FileText, CheckCircle2, Ban, AlertTriangle, Shield } from 'lucide-react';
 import type { DashboardData } from '../types';
 import { StatCard } from '../components/StatCard';
 import { PacketDecisionsDonut } from '../components/PacketDecisionsDonut';
@@ -28,21 +28,37 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     );
   }
 
-  const summary = data?.summary || {
-    totalPackets: 0,
-    allowed: 0,
-    allowedPercent: 0,
-    blocked: 0,
-    blockedPercent: 0,
-    rejected: 0,
-    rejectedPercent: 0,
-    changeIndicator: 'Ready',
-  };
+  if (!data) return null;
+  const { summary } = data;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <section aria-label="Active firewall policy" className="panel relative flex flex-wrap items-center justify-between gap-x-5 gap-y-4 overflow-hidden px-5 py-4 sm:px-6">
+        <span className="absolute inset-y-0 left-0 w-0.5 bg-primary" aria-hidden="true" />
+        <div className="flex items-center gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-light text-primary">
+            <Shield className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <h3 className="text-sm font-semibold">Active policy</h3>
+            <p className="mt-0.5 text-xs text-text-secondary">
+              {data.enabledRuleCount} enabled {data.enabledRuleCount === 1 ? 'rule' : 'rules'}
+              {' · '}
+              {data.defaultPolicy === 'BLOCKED' ? 'Default deny' : 'Default ' + data.defaultPolicy.toLowerCase()}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="console-primary" onClick={() => onNavigateTab('inspector')}>
+            <Activity className="h-4 w-4" aria-hidden="true" /> Inspect a packet
+          </button>
+          <button type="button" className="console-secondary" onClick={() => onNavigateTab('simulations')}>
+            Run a scenario <ArrowRight className="h-4 w-4 text-text-secondary" aria-hidden="true" />
+          </button>
+        </div>
+      </section>
       {/* 4 Summary Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         {/* Total Packets */}
         <StatCard
           title="Total Packets"
@@ -91,7 +107,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </div>
 
       {/* Analytical Visuals Grid: Donut + Bar Chart */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <PacketDecisionsDonut
           totalPackets={summary.totalPackets}
           allowed={summary.allowed}
@@ -103,14 +119,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         />
 
         <TopRulesBarChart
-          topRules={data?.topRules || []}
+          topRules={data.topRules}
           onViewAll={() => onNavigateTab('rules')}
         />
       </div>
 
       {/* Recent Packet Decisions Table */}
       <RecentDecisionsTable
-        decisions={data?.recentDecisions || []}
+        decisions={data.recentDecisions}
         onViewAllLogs={() => onNavigateTab('audit')}
       />
     </div>

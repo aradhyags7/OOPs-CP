@@ -17,6 +17,9 @@ public:
                                   const RuleManager& sourceManager,
                                   std::string& errorMessage);
 
+    static std::unique_ptr<RuleCondition> parseCondition(const std::string& specification);
+    static std::string describeCondition(const RuleCondition& condition);
+
 private:
     static std::string trim(const std::string& s);
     static std::vector<std::string> splitTokens(const std::string& line);

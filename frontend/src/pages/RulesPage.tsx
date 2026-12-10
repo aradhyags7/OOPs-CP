@@ -12,31 +12,11 @@ import {
   RotateCw
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { FirewallRuleItem } from '../types';
+import type { FirewallRuleItem, RuleInput } from '../types';
+import { RuleEditor } from '../components/RuleEditor';
 
 interface RulesPageProps {
   onRefreshParent?: () => void;
-}
-
-function parseRuleConditions(condStr: string) {
-  let proto = 'ANY';
-  if (condStr.includes('PROTO=TCP')) proto = 'TCP';
-  else if (condStr.includes('PROTO=UDP')) proto = 'UDP';
-  else if (condStr.includes('PROTO=ICMP')) proto = 'ICMP';
-
-  let port = 0;
-  const portMatch = condStr.match(/PORT\((?:DST|SRC)\)=(\d+)/);
-  if (portMatch) port = parseInt(portMatch[1], 10);
-
-  let dir = 'ANY';
-  if (condStr.includes('DIR=INBOUND')) dir = 'INBOUND';
-  else if (condStr.includes('DIR=OUTBOUND')) dir = 'OUTBOUND';
-
-  let cidr = 'ANY';
-  const ipMatch = condStr.match(/IP\((?:SRC|DST)\)=([^\s,]+)/);
-  if (ipMatch) cidr = ipMatch[1];
-
-  return { proto, port, dir, cidr };
 }
 
 export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
@@ -46,27 +26,15 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [actionFilter, setActionFilter] = useState('ALL');
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalMode, setModalMode] = useState<'add' | 'edit' | 'duplicate'>('add');
-  const [submitting, setSubmitting] = useState(false);
-
-  // Form State
-  const [formData, setFormData] = useState({
-    id: 70,
-    priority: 35,
-    action: 'ALLOW',
-    name: '',
-    protocol: 'TCP',
-    dstPort: 443,
-    srcCidr: '192.168.1.0/24',
-    direction: 'INBOUND',
-  });
+  const [editor, setEditor] = useState<{
+    mode: 'add' | 'edit' | 'duplicate';
+    initial: RuleInput & { id: number };
+  } | null>(null);
 
   const fetchRules = async () => {
     try {
-      setLoading(true);
-      setError(null);
       const res = await api.getRules();
+      setError(null);
       setRules(res.rules || []);
       setDefaultPolicy(res.defaultPolicy || 'BLOCKED');
     } catch (err: any) {
@@ -77,10 +45,12 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
   };
 
   useEffect(() => {
-    fetchRules();
+    const initialFetch = window.setTimeout(fetchRules, 0);
+    return () => window.clearTimeout(initialFetch);
   }, []);
 
   const handleToggle = async (id: number, currentEnabled: boolean) => {
+    setError(null);
     try {
       await api.toggleRule(id, !currentEnabled);
       setRules(prev =>
@@ -88,111 +58,56 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
       );
       if (onRefreshParent) onRefreshParent();
     } catch (err: any) {
-      alert(`Failed to toggle rule: ${err.message}`);
+      setError(err.message || 'Failed to update rule status.');
     }
   };
 
   const handleDelete = async (id: number) => {
+    setError(null);
     if (!window.confirm(`Are you sure you want to delete Rule #${id}?`)) return;
     try {
       await api.deleteRule(id);
       setRules(prev => prev.filter(r => r.id !== id));
       if (onRefreshParent) onRefreshParent();
     } catch (err: any) {
-      alert(`Failed to delete rule: ${err.message}`);
+      setError(err.message || 'Failed to delete the rule.');
     }
   };
 
   const handlePriorityChange = async (id: number, newPrio: number) => {
+    setError(null);
     try {
       await api.updateRulePriority(id, newPrio);
       await fetchRules();
       if (onRefreshParent) onRefreshParent();
     } catch (err: any) {
-      alert(`Failed to update priority: ${err.message}`);
+      setError(err.message || 'Failed to update priority.');
     }
   };
 
-  const openAddModal = () => {
-    const maxId = rules.reduce((max, r) => Math.max(max, r.id), 0);
-    setModalMode('add');
-    setFormData({
-      id: maxId + 10,
-      priority: 35,
-      action: 'ALLOW',
-      name: '',
-      protocol: 'TCP',
-      dstPort: 443,
-      srcCidr: '192.168.1.0/24',
-      direction: 'INBOUND',
-    });
-    setIsModalOpen(true);
+  const nextId = () => {
+    const max = rules.reduce((highest, rule) => Math.max(highest, rule.id), 0);
+    if (max <= 2147483637) return max + 10;
+    let id = 1;
+    const ids = new Set(rules.map(rule => rule.id));
+    while (ids.has(id)) id++;
+    return id;
   };
 
-  const openEditModal = (rule: FirewallRuleItem) => {
-    const parsed = parseRuleConditions(rule.conditions);
-    setModalMode('edit');
-    setFormData({
-      id: rule.id,
-      priority: rule.priority,
-      action: rule.action,
-      name: rule.name,
-      protocol: parsed.proto,
-      dstPort: parsed.port,
-      srcCidr: parsed.cidr,
-      direction: parsed.dir,
-    });
-    setIsModalOpen(true);
-  };
+  const openAddModal = () => setEditor({
+    mode: 'add',
+    initial: { id: nextId(), priority: 100, action: 'ALLOW', name: '', conditions: ['PROTO TCP', 'PORT DST 443'] },
+  });
 
-  const openDuplicateModal = (rule: FirewallRuleItem) => {
-    const parsed = parseRuleConditions(rule.conditions);
-    const maxId = rules.reduce((max, r) => Math.max(max, r.id), 0);
-    setModalMode('duplicate');
-    setFormData({
-      id: maxId + 10,
-      priority: rule.priority + 1,
-      action: rule.action,
-      name: `${rule.name} (Copy)`,
-      protocol: parsed.proto,
-      dstPort: parsed.port,
-      srcCidr: parsed.cidr,
-      direction: parsed.dir,
-    });
-    setIsModalOpen(true);
-  };
+  const openEditModal = (rule: FirewallRuleItem) => setEditor({
+    mode: 'edit',
+    initial: { ...rule, conditions: rule.conditionSpecs },
+  });
 
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formData.name.trim()) {
-      alert('Please provide a rule description/name');
-      return;
-    }
-
-    try {
-      setSubmitting(true);
-      if (modalMode === 'edit') {
-        await api.editRule(formData.id, {
-          priority: formData.priority,
-          action: formData.action,
-          name: formData.name,
-          protocol: formData.protocol,
-          dstPort: formData.dstPort,
-          srcCidr: formData.srcCidr,
-          direction: formData.direction,
-        });
-      } else {
-        await api.addRule(formData);
-      }
-      setIsModalOpen(false);
-      await fetchRules();
-      if (onRefreshParent) onRefreshParent();
-    } catch (err: any) {
-      alert(`Operation failed: ${err.message}`);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const openDuplicateModal = (rule: FirewallRuleItem) => setEditor({
+    mode: 'duplicate',
+    initial: { ...rule, id: nextId(), name: rule.name + ' (Copy)', conditions: rule.conditionSpecs },
+  });
 
   const filteredRules = rules.filter(r => {
     const matchesSearch = 
@@ -231,7 +146,8 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-text-muted" />
             <input
               type="text"
-              placeholder="Search rules by name, ID, or condition..."
+              aria-label="Search rules"
+              placeholder="Search rules…"
               value={search}
               onChange={e => setSearch(e.target.value)}
               className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-border-subtle rounded-lg text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all"
@@ -239,6 +155,7 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
           </div>
 
           <select
+            aria-label="Filter by action"
             value={actionFilter}
             onChange={e => setActionFilter(e.target.value)}
             className="px-3 py-2 bg-slate-50 border border-border-subtle rounded-lg text-xs font-semibold text-text-primary focus:ring-1 focus:ring-primary"
@@ -253,7 +170,7 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
 
         <div className="flex items-center space-x-3">
           <button
-            onClick={fetchRules}
+            onClick={() => { setLoading(true); fetchRules(); }}
             disabled={loading}
             className="p-2 border border-border-subtle hover:bg-slate-50 rounded-lg text-text-secondary transition-all"
             title="Refresh Rules from Engine"
@@ -266,7 +183,7 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
             className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold shadow-sm transition-all"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Security Rule</span>
+            <span>Add rule</span>
           </button>
         </div>
       </div>
@@ -277,11 +194,11 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
           <div className="flex items-center space-x-2">
             <ShieldCheck className="w-4 h-4 text-primary" />
             <h3 className="text-sm font-bold text-text-primary">
-              Active Security Policies ({rules.length})
+              Rules ({rules.length})
             </h3>
           </div>
           <span className="text-xs text-text-secondary">
-            System Fallback: <strong className="text-text-primary">{defaultPolicy}</strong>
+            Default policy <strong className="text-text-primary">{defaultPolicy}</strong>
           </span>
         </div>
 
@@ -328,9 +245,9 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
                         value={rule.priority}
                         onChange={e => handlePriorityChange(rule.id, Number(e.target.value))}
                         className="bg-slate-50 border border-border-subtle rounded px-2 py-1 text-xs font-mono font-medium focus:ring-1 focus:ring-primary"
-                        title="Change Rule Priority (Lower executes first)"
+                        title="Change priority (lower runs first)"
                       >
-                        {[5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100].map(p => (
+                        {[...new Set([rule.priority, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100])].sort((a, b) => a - b).map(p => (
                           <option key={p} value={p}>
                             {p}
                           </option>
@@ -416,166 +333,18 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onRefreshParent }) => {
         </div>
       </div>
 
-      {/* Add / Edit / Duplicate Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <div className="bg-card rounded-card border border-border-subtle shadow-xl w-full max-w-lg p-6 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between pb-4 border-b border-border-subtle mb-4">
-              <h3 className="text-base font-bold text-text-primary">
-                {modalMode === 'edit'
-                  ? `Edit Rule #${formData.id}`
-                  : modalMode === 'duplicate'
-                  ? `Duplicate Rule #${formData.id}`
-                  : 'Add Security Policy Rule'}
-              </h3>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-text-muted hover:text-text-primary"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleFormSubmit} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-text-secondary mb-1">
-                    Rule ID {modalMode === 'edit' ? '(Read-only)' : '(Unique Integer)'}
-                  </label>
-                  <input
-                    type="number"
-                    value={formData.id}
-                    disabled={modalMode === 'edit'}
-                    onChange={e => setFormData({ ...formData, id: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary font-mono focus:ring-1 focus:ring-primary disabled:opacity-60"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-text-secondary mb-1">
-                    Priority (Lower executes first)
-                  </label>
-                  <input
-                    type="number"
-                    value={formData.priority}
-                    onChange={e => setFormData({ ...formData, priority: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary font-mono focus:ring-1 focus:ring-primary"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-medium text-text-secondary mb-1">
-                  Rule Name / Description
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Allow Inbound SSH from Management"
-                  value={formData.name}
-                  onChange={e => setFormData({ ...formData, name: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary focus:ring-1 focus:ring-primary"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-text-secondary mb-1">
-                    Action Type
-                  </label>
-                  <select
-                    value={formData.action}
-                    onChange={e => setFormData({ ...formData, action: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary font-semibold focus:ring-1 focus:ring-primary"
-                  >
-                    <option value="ALLOW">ALLOW</option>
-                    <option value="BLOCK">BLOCK</option>
-                    <option value="REJECT">REJECT</option>
-                    <option value="LOG">LOG (Non-Terminal)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-text-secondary mb-1">
-                    Protocol
-                  </label>
-                  <select
-                    value={formData.protocol}
-                    onChange={e => setFormData({ ...formData, protocol: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary focus:ring-1 focus:ring-primary"
-                  >
-                    <option value="TCP">TCP</option>
-                    <option value="UDP">UDP</option>
-                    <option value="ICMP">ICMP</option>
-                    <option value="ANY">ANY</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-text-secondary mb-1">
-                    Destination Port (0 for any)
-                  </label>
-                  <input
-                    type="number"
-                    value={formData.dstPort}
-                    onChange={e => setFormData({ ...formData, dstPort: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary font-mono focus:ring-1 focus:ring-primary"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-text-secondary mb-1">
-                    Direction
-                  </label>
-                  <select
-                    value={formData.direction}
-                    onChange={e => setFormData({ ...formData, direction: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary focus:ring-1 focus:ring-primary"
-                  >
-                    <option value="INBOUND">INBOUND</option>
-                    <option value="OUTBOUND">OUTBOUND</option>
-                    <option value="ANY">ANY</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-medium text-text-secondary mb-1">
-                  Source IP / Subnet (CIDR or ANY)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. 192.168.1.0/24 or ANY"
-                  value={formData.srcCidr}
-                  onChange={e => setFormData({ ...formData, srcCidr: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-text-primary font-mono focus:ring-1 focus:ring-primary"
-                />
-              </div>
-
-              <div className="flex items-center justify-end space-x-3 pt-3 border-t border-border-subtle mt-4">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 border border-border-subtle rounded-lg hover:bg-slate-50 text-text-secondary font-medium transition-all"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-lg font-semibold shadow-sm transition-all disabled:opacity-50"
-                >
-                  {submitting
-                    ? 'Saving...'
-                    : modalMode === 'edit'
-                    ? 'Update Rule'
-                    : 'Confirm & Save Rule'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {editor && (
+        <RuleEditor
+          {...editor}
+          onDismiss={() => setEditor(null)}
+          onSave={async (rule) => {
+            if (editor.mode === 'edit') await api.editRule(rule.id, rule);
+            else await api.addRule(rule);
+            setEditor(null);
+            await fetchRules();
+            onRefreshParent?.();
+          }}
+        />
       )}
     </div>
   );

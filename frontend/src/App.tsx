@@ -1,19 +1,27 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import { Sidebar } from './layout/Sidebar';
 import type { NavItem } from './layout/Sidebar';
 import { Header } from './layout/Header';
 import type { ConnectionStatus } from './layout/Header';
-import { OverviewPage } from './pages/OverviewPage';
-import { RulesPage } from './pages/RulesPage';
-import { PacketInspectorPage } from './pages/PacketInspectorPage';
-import { AuditLogsPage } from './pages/AuditLogsPage';
-import { SimulationsPage } from './pages/SimulationsPage';
 import { api } from './api/client';
 import type { DashboardData, HealthResponse } from './types';
 import { AlertCircle } from 'lucide-react';
 
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then(module => ({ default: module.OverviewPage })));
+const RulesPage = lazy(() => import('./pages/RulesPage').then(module => ({ default: module.RulesPage })));
+const PacketInspectorPage = lazy(() => import('./pages/PacketInspectorPage').then(module => ({ default: module.PacketInspectorPage })));
+const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage').then(module => ({ default: module.AuditLogsPage })));
+const SimulationsPage = lazy(() => import('./pages/SimulationsPage').then(module => ({ default: module.SimulationsPage })));
+const BenchmarksPage = lazy(() => import('./pages/BenchmarksPage').then(module => ({ default: module.BenchmarksPage })));
+
+function hashTab(): NavItem {
+  const tab = window.location.hash.slice(1);
+  if (tab === 'rules' || tab === 'inspector' || tab === 'audit' || tab === 'simulations' || tab === 'benchmarks') return tab;
+  return 'overview';
+}
+
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<NavItem>('overview');
+  const [activeTab, setActiveTab] = useState<NavItem>(hashTab);
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -25,34 +33,41 @@ export const App: React.FC = () => {
   // Prevent overlapping concurrent requests
   const isFetchingRef = useRef<boolean>(false);
 
-  const fetchData = useCallback(async (isManualRefresh: boolean = false) => {
+  const navigate = (tab: NavItem) => {
+    if (tab === activeTab) return;
+    window.location.hash = tab;
+    setActiveTab(tab);
+    window.scrollTo(0, 0);
+  };
+
+  useEffect(() => {
+    const updateTab = () => setActiveTab(hashTab());
+    window.addEventListener('hashchange', updateTab);
+    return () => window.removeEventListener('hashchange', updateTab);
+  }, []);
+
+  const fetchData = useCallback(async () => {
     if (isFetchingRef.current) return;
     isFetchingRef.current = true;
 
     try {
-      if (isManualRefresh) {
-        setRefreshing(true);
-        setConnectionStatus('updating');
-      }
-
       const [healthRes, dashRes] = await Promise.all([
         api.getHealth().catch(() => null),
         api.getDashboard().catch(() => null),
       ]);
 
-      if (healthRes && dashRes) {
+      if (healthRes?.engineConnected && dashRes) {
         setHealth(healthRes);
         setDashboardData(dashRes);
         setError(null);
         setConnectionStatus('connected');
         setLastUpdated(new Date().toLocaleTimeString());
-      } else if (healthRes) {
-        setHealth(healthRes);
-        setConnectionStatus('connected');
       } else {
-        setHealth(null);
+        setHealth(healthRes);
         setConnectionStatus('disconnected');
-        setError('Cannot connect to the Firewall Rule Engine backend. Ensure the Python API adapter is running on port 8000.');
+        setError(healthRes?.engineConnected
+          ? 'The engine could not load the dashboard. Check the backend output and rules file.'
+          : 'Firewall engine unavailable. Start the Control Center launcher to reconnect.');
       }
     } catch (err: any) {
       setConnectionStatus('disconnected');
@@ -64,9 +79,16 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refresh = () => {
+    if (isFetchingRef.current) return;
+    setRefreshing(true);
+    fetchData();
+  };
+
   // Initial fetch on mount
   useEffect(() => {
-    fetchData();
+    const initialFetch = window.setTimeout(fetchData, 0);
+    return () => window.clearTimeout(initialFetch);
   }, [fetchData]);
 
   // Automated live polling loop (every 2.5 seconds when page is visible)
@@ -77,7 +99,7 @@ export const App: React.FC = () => {
       if (!intervalId) {
         intervalId = setInterval(() => {
           if (document.visibilityState === 'visible') {
-            fetchData(false);
+            fetchData();
           }
         }, 2500);
       }
@@ -92,7 +114,7 @@ export const App: React.FC = () => {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        fetchData(false);
+        fetchData();
         startPolling();
       } else {
         stopPolling();
@@ -136,32 +158,37 @@ export const App: React.FC = () => {
           title: 'Demonstration Scenarios',
           subtitle: 'Run automated evaluation suites and high-volume batch benchmarks',
         };
+      case 'benchmarks':
+        return {
+          title: 'Benchmarks',
+          subtitle: 'Measure how packet volume and policy structure affect evaluation.',
+        };
     }
   };
 
   const headerInfo = getHeaderInfo();
-  const isEngineOnline = connectionStatus !== 'disconnected';
+  const isEngineOnline = connectionStatus === 'connected';
 
   return (
-    <div className="flex min-h-screen bg-page text-text-primary antialiased">
+    <div className="flex min-h-screen flex-col bg-page text-text-primary antialiased lg:flex-row">
       {/* Left Sidebar */}
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={navigate}
         engineConnected={isEngineOnline}
         version={health?.version || 'v1.0.0'}
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        <div className="max-w-[1340px] w-full mx-auto p-8 sm:p-9">
+      <main className="flex min-w-0 flex-1 flex-col">
+        <div className="mx-auto w-full max-w-[1340px] p-4 sm:p-6 xl:p-9">
           {/* Header with Connection Pill & Live Time */}
           <Header
             title={headerInfo.title}
             subtitle={headerInfo.subtitle}
             connectionStatus={connectionStatus}
             lastUpdated={lastUpdated}
-            onRefresh={() => fetchData(true)}
+            onRefresh={refresh}
             isRefreshing={refreshing}
           />
 
@@ -173,7 +200,7 @@ export const App: React.FC = () => {
                 <span>{error}</span>
               </div>
               <button
-                onClick={() => fetchData(true)}
+                onClick={refresh}
                 className="px-3 py-1 bg-white border border-rose-200 rounded text-rose-700 font-semibold hover:bg-rose-100 transition-colors"
               >
                 Retry Connection
@@ -182,29 +209,30 @@ export const App: React.FC = () => {
           )}
 
           {/* Page Routing */}
-          <div className="transition-opacity duration-150">
+          <Suspense fallback={<p role="status" className="py-10 text-center text-sm text-text-secondary">Loading view…</p>}>
             {activeTab === 'overview' && (
               <OverviewPage
                 data={dashboardData}
                 loading={loading}
-                onNavigateTab={(tab) => setActiveTab(tab)}
+                onNavigateTab={navigate}
               />
             )}
 
             {activeTab === 'rules' && (
-              <RulesPage onRefreshParent={() => fetchData(false)} />
+              <RulesPage onRefreshParent={fetchData} />
             )}
 
             {activeTab === 'inspector' && (
-              <PacketInspectorPage onEvaluationComplete={() => fetchData(false)} />
+              <PacketInspectorPage onEvaluationComplete={fetchData} />
             )}
 
             {activeTab === 'audit' && <AuditLogsPage />}
 
             {activeTab === 'simulations' && (
-              <SimulationsPage onSimulationRun={() => fetchData(false)} />
+              <SimulationsPage onOpenBenchmarks={() => navigate('benchmarks')} />
             )}
-          </div>
+            {activeTab === 'benchmarks' && <BenchmarksPage />}
+          </Suspense>
         </div>
       </main>
     </div>

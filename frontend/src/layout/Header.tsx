@@ -47,11 +47,11 @@ export const Header: React.FC<HeaderProps> = ({
   const status = getStatusBadge();
 
   return (
-    <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-7 pt-1 gap-4">
+    <header className="flex flex-col gap-3 pb-5 pt-1 sm:flex-row sm:items-center sm:justify-between sm:pb-6">
       <div>
-        <h2 className="text-[26px] font-bold text-text-primary tracking-tight leading-tight">
+        <h1 className="text-[26px] font-bold text-text-primary tracking-tight leading-tight">
           {title}
-        </h2>
+        </h1>
         <p className="text-sm text-text-secondary font-normal mt-0.5">
           {subtitle}
         </p>

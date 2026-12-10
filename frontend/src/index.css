@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -11,6 +9,47 @@
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  :focus-visible {
+    outline: 2px solid #1769E8;
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-card border border-border-subtle bg-card shadow-card;
+  }
+
+  .console-field {
+    @apply mt-1.5 block min-h-9 w-full rounded-md border border-border-subtle bg-card px-2.5 py-2 text-sm text-text-primary transition-colors hover:border-border-hover disabled:bg-slate-100 disabled:text-text-secondary;
+  }
+
+  .console-primary {
+    @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-md bg-primary px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-primary-hover disabled:opacity-60;
+  }
+
+  .console-secondary {
+    @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-md border border-border-subtle bg-card px-3.5 py-2 text-sm font-semibold text-text-primary shadow-sm transition-colors hover:border-border-hover hover:bg-slate-50;
+  }
+
+  .selection-chip {
+    @apply rounded-md border border-border-subtle bg-card px-2.5 py-1.5 text-xs font-medium text-text-secondary hover:border-primary/30 hover:text-primary aria-pressed:border-primary/30 aria-pressed:bg-primary-light aria-pressed:text-primary;
+  }
+
+  .trace-summary {
+    grid-template-columns: 1rem auto minmax(0, 1fr);
+  }
+
+  .trace-summary > :last-child { grid-column: 3; }
+  .trace-summary::-webkit-details-marker { display: none; }
+  .trace-chevron { transform: rotate(-90deg); }
+  details[open] > .trace-summary .trace-chevron { transform: none; }
+
+  @screen sm {
+    .trace-summary { grid-template-columns: 1rem 5.5rem minmax(0, 1fr) 8.5rem; }
+    .trace-summary > :last-child { grid-column: auto; }
   }
 }
 

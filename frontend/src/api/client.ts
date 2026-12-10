@@ -5,7 +5,10 @@ import type {
   PacketInspectRequest,
   PacketInspectResponse,
   AuditResponse,
-  SimulationResult
+  SimulationResult,
+  RuleInput,
+  BenchmarkResult,
+  BenchmarkStudy
 } from '../types';
 
 const API_BASE = '/api';
@@ -33,7 +36,12 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
       let errorMsg = `Server error ${res.status}`;
       try {
         const errorData = await res.json();
-        errorMsg = errorData.detail || errorData.message || errorMsg;
+        if (typeof errorData.detail === 'string') errorMsg = errorData.detail;
+        else if (Array.isArray(errorData.detail)) {
+          errorMsg = errorData.detail.map((issue: { loc: string[]; msg: string }) =>
+            [issue.loc.at(-1), issue.msg].filter(Boolean).join(' — '),
+          ).join('; ');
+        } else if (typeof errorData.message === 'string') errorMsg = errorData.message;
       } catch {
         // fallback
       }
@@ -53,16 +61,7 @@ export const api = {
   getHealth: () => request<HealthResponse>('/health'),
   getDashboard: () => request<DashboardData>('/dashboard'),
   getRules: () => request<RulesResponse>('/rules'),
-  addRule: (rule: {
-    id: number;
-    priority: number;
-    action: string;
-    name: string;
-    protocol: string;
-    dstPort: number;
-    srcCidr: string;
-    direction: string;
-  }) => request<{ status: string; ruleId: number }>('/rules', {
+  addRule: (rule: RuleInput & { id: number }) => request<{ status: string; ruleId: number }>('/rules', {
     method: 'POST',
     body: JSON.stringify(rule),
   }),
@@ -93,15 +92,7 @@ export const api = {
     if (params?.limit) q.set('limit', String(params.limit));
     return request<AuditResponse>(`/audit?${q.toString()}`);
   },
-  editRule: (id: number, rule: {
-    priority: number;
-    action: string;
-    name: string;
-    protocol: string;
-    dstPort: number;
-    srcCidr: string;
-    direction: string;
-  }) => request<{ status: string; ruleId: number }>(`/rules/${id}`, {
+  editRule: (id: number, rule: RuleInput) => request<{ status: string; ruleId: number }>(`/rules/${id}`, {
     method: 'PUT',
     body: JSON.stringify(rule),
   }),
@@ -112,4 +103,6 @@ export const api = {
     request<SimulationResult>(`/simulations/${scenarioId}/run?count=${count}`, {
       method: 'POST',
     }),
+  runBenchmark: (study: BenchmarkStudy, packets: number, trials: number) =>
+    request<BenchmarkResult>(`/benchmarks/${study}/run?packets=${packets}&trials=${trials}`, { method: 'POST' }),
 };

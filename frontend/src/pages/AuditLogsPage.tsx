@@ -7,45 +7,33 @@ import {
   Download
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { DecisionRecord } from '../types';
+import type { AuditResponse } from '../types';
 
 export const AuditLogsPage: React.FC = () => {
-  const [logs, setLogs] = useState<DecisionRecord[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  // Filters
-  const [decisionFilter, setDecisionFilter] = useState('ALL');
-  const [protocolFilter, setProtocolFilter] = useState('ALL');
   const [search, setSearch] = useState('');
-
-  const fetchLogs = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await api.getAuditLogs({
-        decision: decisionFilter,
-        protocol: protocolFilter,
-        search: search.trim() || undefined,
-        limit: 500,
-      });
-      setLogs(res.records || []);
-      setTotalCount(res.totalRecords || 0);
-    } catch (err: any) {
-      setError(err.message || 'Failed to fetch audit logs');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [filters, setFilters] = useState({ decision: 'ALL', protocol: 'ALL', search: '' });
+  const [response, setResponse] = useState<{
+    filters: typeof filters;
+    data?: AuditResponse;
+    error?: string;
+  }>();
+  const current = response?.filters === filters ? response : undefined;
+  const logs = current?.data?.records ?? [];
+  const totalCount = current?.data?.totalRecords ?? 0;
+  const loading = !current;
+  const error = current?.error;
 
   useEffect(() => {
-    fetchLogs();
-  }, [decisionFilter, protocolFilter]);
+    let active = true;
+    api.getAuditLogs({ ...filters, limit: 500 })
+      .then(data => { if (active) setResponse({ filters, data }); })
+      .catch(err => { if (active) setResponse({ filters, error: err.message || 'Failed to fetch audit logs' }); });
+    return () => { active = false; };
+  }, [filters]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchLogs();
+    setFilters({ ...filters, search: search.trim() });
   };
 
   const getBadgeStyle = (decision: string) => {
@@ -75,17 +63,18 @@ export const AuditLogsPage: React.FC = () => {
       l.src,
       l.dst,
       l.decision,
-      `"${l.rule}"`,
-      `"${l.reason}"`
+      l.rule,
+      l.reason,
     ]);
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(e => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `firewall_audit_${new Date().toISOString().slice(0,10)}.csv`);
-    document.body.appendChild(link);
+    const csv = [headers, ...rows].map(row =>
+      row.map(value => '"' + value.replaceAll('"', '""') + '"').join(','),
+    ).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'firewall_audit_' + new Date().toISOString().slice(0, 10) + '.csv';
     link.click();
-    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -93,15 +82,17 @@ export const AuditLogsPage: React.FC = () => {
       {/* Control and Filter Bar */}
       <div className="bg-card p-4 rounded-card border border-border-subtle shadow-card flex flex-col md:flex-row md:items-center justify-between gap-4">
         {/* Search Input */}
-        <form onSubmit={handleSearchSubmit} className="relative flex-1 max-w-md">
+        <form onSubmit={handleSearchSubmit} className="relative flex w-full max-w-md flex-1 items-center gap-2">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-text-muted" />
           <input
             type="text"
-            placeholder="Search by IP, Port, Rule ID, or Reason..."
+            aria-label="Search audit records"
+            placeholder="IP, port, packet or rule ID…"
             value={search}
             onChange={e => setSearch(e.target.value)}
             className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-border-subtle rounded-lg text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-primary"
           />
+          <button type="submit" className="console-secondary !text-xs">Search</button>
         </form>
 
         {/* Filter Dropdowns */}
@@ -110,8 +101,9 @@ export const AuditLogsPage: React.FC = () => {
             <Filter className="w-3.5 h-3.5" />
             <span className="font-medium">Verdict:</span>
             <select
-              value={decisionFilter}
-              onChange={e => setDecisionFilter(e.target.value)}
+              aria-label="Filter by verdict"
+              value={filters.decision}
+              onChange={e => setFilters({ ...filters, decision: e.target.value })}
               className="px-2.5 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-xs font-semibold text-text-primary"
             >
               <option value="ALL">All Verdicts</option>
@@ -124,8 +116,9 @@ export const AuditLogsPage: React.FC = () => {
           <div className="flex items-center space-x-1.5 text-xs text-text-secondary">
             <span className="font-medium">Protocol:</span>
             <select
-              value={protocolFilter}
-              onChange={e => setProtocolFilter(e.target.value)}
+              aria-label="Filter by protocol"
+              value={filters.protocol}
+              onChange={e => setFilters({ ...filters, protocol: e.target.value })}
               className="px-2.5 py-1.5 bg-slate-50 border border-border-subtle rounded-lg text-xs font-semibold text-text-primary"
             >
               <option value="ALL">All Protocols</option>
@@ -136,7 +129,7 @@ export const AuditLogsPage: React.FC = () => {
           </div>
 
           <button
-            onClick={fetchLogs}
+            onClick={() => setFilters({ ...filters })}
             disabled={loading}
             className="p-2 border border-border-subtle hover:bg-slate-50 rounded-lg text-text-secondary transition-all"
             title="Refresh Logs"
@@ -161,12 +154,10 @@ export const AuditLogsPage: React.FC = () => {
           <div className="flex items-center space-x-2">
             <FileText className="w-4 h-4 text-primary" />
             <h3 className="text-sm font-bold text-text-primary">
-              Audit Decision Records ({totalCount})
+              Packet decisions
             </h3>
           </div>
-          <span className="text-xs text-text-secondary">
-            Source: <code className="text-primary font-semibold">firewall_decisions.csv</code>
-          </span>
+          {!loading && !error && <span className="text-xs text-text-secondary">{logs.length} of {totalCount} shown</span>}
         </div>
 
         {error && (
@@ -203,6 +194,7 @@ export const AuditLogsPage: React.FC = () => {
                   >
                     <td className="py-3 px-6 font-mono text-text-secondary whitespace-nowrap text-[11px]">
                       {record.timestamp}
+                      <span className="block mt-0.5 text-text-secondary">Packet #{record.packetId}</span>
                     </td>
                     <td className="py-3 px-6 font-mono font-medium text-text-primary whitespace-nowrap">
                       {record.src}
@@ -225,7 +217,7 @@ export const AuditLogsPage: React.FC = () => {
                           record.decision
                         )}`}
                       >
-                        {record.decision.toUpperCase().replace('ED', '')}
+                        {record.decision}
                       </span>
                     </td>
                   </tr>

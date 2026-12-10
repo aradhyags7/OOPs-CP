@@ -181,6 +181,37 @@ int main() {
                    res.finalDecision == Decision::REJECTED && res.loggedRuleIds.size() == 1 && res.loggedRuleIds[0] == 1);
     } catch (...) { reportTest("TC-LOG-01", "LOG Tap Execution", false); }
 
+    // The recorded traversal must follow the same short-circuiting path as the verdict.
+    try {
+        RuleManager rm;
+        FirewallEngine engine(rm, false);
+        const auto add = [&](int id, bool enabled, ActionType action, uint16_t port) {
+            FirewallRule rule(id, id, enabled, "Trace rule", action);
+            rule.addCondition(std::make_unique<PortCondition>(port, PortField::DESTINATION));
+            rule.addCondition(std::make_unique<ProtocolCondition>(ProtocolMatch::TCP));
+            rm.addRule(std::move(rule));
+        };
+        add(10, false, ActionType::BLOCK, 23);
+        add(20, true, ActionType::ALLOW, 443);
+        add(30, true, ActionType::LOG, 23);
+        add(40, true, ActionType::REJECT, 23);
+        add(50, true, ActionType::ALLOW, 23);
+
+        std::vector<RuleEvaluation> trace;
+        Packet packet(1, 0, 0, 5000, 23, Protocol::TCP, Direction::INBOUND);
+        EvaluationWork work;
+        const auto result = engine.processPacket(packet, &trace, &work);
+        const bool passed = result.finalDecision == Decision::REJECTED
+            && result.matchedRuleId == 40 && trace.size() == 4
+            && trace[0].outcome == RuleOutcome::Disabled && trace[0].conditions.empty()
+            && trace[1].outcome == RuleOutcome::NoMatch && trace[1].conditions.size() == 1
+            && !trace[1].conditions[0].matched
+            && trace[2].outcome == RuleOutcome::Logged
+            && trace[3].outcome == RuleOutcome::Terminal && trace[3].conditions.size() == 2
+            && work.rulesVisited == 4 && work.conditionsChecked == 5;
+        reportTest("TC-TRACE-01", "Trace reports skipped, failed, logged and terminal rules in order", passed);
+    } catch (...) { reportTest("TC-TRACE-01", "Evaluation trace", false); }
+
     // TC-RULE-05: Dynamic Rule Mutation In-Place Modifies Verdict
     try {
         RuleManager rm;

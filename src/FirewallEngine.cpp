@@ -2,12 +2,15 @@
 
 using namespace std;
 
-FirewallEngine::FirewallEngine(RuleManager& rm)
+FirewallEngine::FirewallEngine(RuleManager& rm, bool enableAudit)
     : ruleManager(rm) {
-    logger.initialize("firewall_audit.log", "firewall_decisions.csv");
+    if (enableAudit) {
+        logger.initialize("firewall_audit.log", "firewall_decisions.csv");
+    }
 }
 
-EvaluationResult FirewallEngine::processPacket(const Packet& pkt) {
+EvaluationResult FirewallEngine::processPacket(const Packet& pkt, std::vector<RuleEvaluation>* trace,
+                                               EvaluationWork* work) {
     EvaluationResult result;
     result.packetId = pkt.id;
     result.timestamp = pkt.timestamp;
@@ -17,6 +20,13 @@ EvaluationResult FirewallEngine::processPacket(const Packet& pkt) {
     }
 
     for (const auto& rule : ruleManager.getRules()) {
+        if (work) ++work->rulesVisited;
+        RuleEvaluation* step = nullptr;
+        if (trace) {
+            trace->push_back({rule.getId(), rule.getPriority(), rule.getName(),
+                              rule.getActionString(), RuleOutcome::Disabled, {}});
+            step = &trace->back();
+        }
         if (!rule.isEnabled()) {
             if (verboseTrace) {
                 std::cout << "    [Rule #" << rule.getId() << ": " << rule.getName() << "] (DISABLED) -> Skipped\n";
@@ -24,7 +34,15 @@ EvaluationResult FirewallEngine::processPacket(const Packet& pkt) {
             continue;
         }
 
-        if (rule.matches(pkt)) {
+        const bool matches = rule.matches(pkt, step ? &step->conditions : nullptr,
+                                          work ? &work->conditionsChecked : nullptr);
+        if (step) {
+            step->outcome = RuleOutcome::NoMatch;
+            if (matches) {
+                step->outcome = rule.getActionType() == ActionType::LOG ? RuleOutcome::Logged : RuleOutcome::Terminal;
+            }
+        }
+        if (matches) {
             if (verboseTrace) {
                 std::cout << "    [Rule #" << rule.getId() << ": " << rule.getName() << "] MATCH SUCCESSFUL! Action: "
                           << rule.getActionString() << "\n";

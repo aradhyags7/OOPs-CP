@@ -109,7 +109,7 @@ export const TopRulesBarChart: React.FC<TopRulesBarChartProps> = ({
               No rule hits recorded yet.
             </p>
             <p className="text-[11px] text-text-muted mt-1">
-              Run traffic or inspect packets to populate hit counters.
+              Inspect a packet to populate hit counters.
             </p>
           </div>
         )}

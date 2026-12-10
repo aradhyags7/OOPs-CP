@@ -1,248 +1,209 @@
-import React, { useState } from 'react';
-import { 
-  BarChart2, 
-  Play, 
-  Zap, 
-  TrendingUp, 
-  CheckCircle2, 
-  Ban 
-} from 'lucide-react';
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { CheckCircle2, ChevronRight, CircleAlert, FlaskConical, Gauge, LoaderCircle, Play } from 'lucide-react';
 import { api } from '../api/client';
 import type { SimulationResult } from '../types';
+import { DecisionBadge, PacketRoute } from '../components/PacketDecision';
 
-interface SimulationsPageProps {
-  onSimulationRun?: () => void;
+const scenarios = [
+  { id: 'A', title: 'Basic filtering', description: 'Allow HTTPS, block a specific source and apply the default policy to an unmatched packet.' },
+  { id: 'B', title: 'Port and protocol', description: 'Compare outbound DNS, inbound Telnet and ICMP against TCP and UDP rules.' },
+  { id: 'C', title: 'Overlapping rules', description: 'Send the same packet twice. First the host allow rule runs at priority 10. Then move the overlapping subnet block rule to priority 5.' },
+  { id: 'D', title: 'CIDR boundaries', description: 'Evaluate four IPv4 sources on either side of /16 and /24 subnet boundaries.' },
+  { id: 'E', title: 'Audit and reject', description: 'Follow a Telnet packet through a matching LOG rule and a later REJECT rule.' },
+  { id: 'F', title: 'Configuration rollback', description: 'Load the saved policy, then try a fixture with an invalid IPv4 address. Check whether the original rules survive validation.' },
+  { id: 'G', title: 'Batch benchmark', description: 'Measure the C++ evaluation loop against the saved policy using a repeatable mix of HTTPS, DNS, Telnet and ICMP packets.' },
+] as const;
+
+function RunSummary({ result }: { result: SimulationResult }) {
+  const verdicts = [
+    { label: 'Allowed', count: result.packetsAllowed, bar: 'bg-allow', text: 'text-allow-text' },
+    { label: 'Blocked', count: result.packetsBlocked, bar: 'bg-block', text: 'text-block-text' },
+    { label: 'Rejected', count: result.packetsRejected, bar: 'bg-reject', text: 'text-reject-text' },
+  ];
+  const throughput = result.throughputPps >= 1_000_000
+    ? (result.throughputPps / 1_000_000).toFixed(2) + ' Mpps'
+    : Math.round(result.throughputPps).toLocaleString() + ' packets/s';
+  const runTime = (result.elapsedSeconds * 1000).toFixed(2) + ' ms';
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <Metric label="Packets evaluated" value={result.packetsProcessed.toLocaleString()} />
+        <Metric label={result.scenario === 'G' ? 'Evaluation time' : 'Scenario time'} value={runTime} />
+        {result.scenario === 'G'
+          ? <Metric label="Throughput" value={throughput} />
+          : <Metric label="Audit matches" value={result.loggingEvents.toLocaleString()} />}
+      </div>
+      <div>
+        <div className="flex h-2 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
+          {verdicts.map(verdict => (
+            <div key={verdict.label} className={verdict.bar} style={{ width: 100 * verdict.count / result.packetsProcessed + '%' }} />
+          ))}
+        </div>
+        <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-2 text-xs">
+          {verdicts.map(verdict => (
+            <span key={verdict.label} className="inline-flex items-center gap-1.5 text-text-secondary">
+              <span className={'rounded-full h-2 w-2 ' + verdict.bar} aria-hidden="true" />
+              {verdict.label} <strong className={'font-mono ' + verdict.text}>{verdict.count.toLocaleString()}</strong>
+            </span>
+          ))}
+          <span className="text-text-secondary">Default policy <strong className="ml-1 font-mono text-text-primary">{result.defaultPolicyHits.toLocaleString()}</strong></span>
+        </div>
+      </div>
+    </div>
+  );
 }
 
-export const SimulationsPage: React.FC<SimulationsPageProps> = ({
-  onSimulationRun,
-}) => {
-  const [activeScenario, setActiveScenario] = useState('G');
-  const [packetCount, setPacketCount] = useState(50000);
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0 rounded-lg border border-border-subtle bg-slate-50/80 px-3.5 py-3">
+      <p className="text-xs text-text-secondary">{label}</p>
+      <p className="mt-0.5 break-words font-mono text-base font-semibold tracking-tight sm:text-lg">{value}</p>
+    </div>
+  );
+}
+
+function ObservationList({ observations }: { observations: SimulationResult['observations'] }) {
+  return (
+    <ul aria-label="Evaluated packets" className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle">
+      {observations.map(observation => (
+        <li key={observation.label} className="grid gap-2 px-3.5 py-3 sm:grid-cols-[1fr_auto] sm:items-center">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold">{observation.label}</p>
+            <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-text-secondary">
+              {observation.packet.protocol} <PacketRoute packet={observation.packet} />
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 sm:justify-end">
+            {observation.loggedRuleIds.length > 0 && (
+              <span className="text-xs text-primary">LOG {observation.loggedRuleIds.map(id => '#' + id).join(', ')}</span>
+            )}
+            <DecisionBadge decision={observation.decision} />
+            <span className="text-xs text-text-secondary">{observation.matchedRuleId === -1 ? 'Default policy' : '#' + observation.matchedRuleId + ' ' + observation.matchedRuleName}</span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ConfigurationResult({ trial }: { trial: NonNullable<SimulationResult['configuration']> }) {
+  const preserved = trial.validLoaded && trial.invalidRejected && trial.rulesBefore === trial.rulesAfter;
+  const Icon = preserved ? CheckCircle2 : CircleAlert;
+  return (
+    <div className="space-y-4">
+      <div className="flex items-start gap-2.5 rounded-lg border border-border-subtle bg-slate-50 p-3.5">
+        <Icon className={'mt-0.5 h-5 w-5 shrink-0 ' + (preserved ? 'text-allow-text' : 'text-block-text')} />
+        <div>
+          <p className="text-sm font-semibold">{preserved ? 'Malformed rule rejected. Saved policy preserved.' : 'Rollback could not be verified.'}</p>
+          <p className="mt-1 break-words font-mono text-xs text-text-secondary">{trial.diagnostic || 'The test configuration was accepted.'}</p>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Metric label="Rules before" value={String(trial.rulesBefore)} />
+        <Metric label="Rules after" value={String(trial.rulesAfter)} />
+      </div>
+    </div>
+  );
+}
+
+export function SimulationsPage({ onOpenBenchmarks }: { onOpenBenchmarks: () => void }) {
+  const [activeId, setActiveId] = useState<(typeof scenarios)[number]['id']>('C');
+  const [packetCount, setPacketCount] = useState(50_000);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<SimulationResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const active = scenarios.find(scenario => scenario.id === activeId)!;
+  const benchmark = active.id === 'G';
 
-  const scenarios = [
-    {
-      id: 'G',
-      title: 'Scenario G: High-Volume Batch Evaluation Benchmark',
-      description: 'Executes high-throughput batch evaluation across 6 policies with synthetic multi-protocol packets (reproducing the reference 50,000 packets benchmark).',
-      defaultCount: 50000,
-      badge: 'Benchmark',
-    },
-    {
-      id: 'A',
-      title: 'Scenario A: Basic Web Filtering',
-      description: 'Tests Inbound HTTPS (TCP 443) allowance, specific host blocking, and default-deny fallback behavior.',
-      defaultCount: 100,
-      badge: 'Core Policy',
-    },
-    {
-      id: 'B',
-      title: 'Scenario B: Port & Protocol Filtering',
-      description: 'Validates outbound UDP DNS query forwarding and inbound TCP Telnet rejection with simulated ICMP unreachable response.',
-      defaultCount: 100,
-      badge: 'Port Ranges',
-    },
-    {
-      id: 'C',
-      title: 'Scenario C: Rule Priority & Overlapping Policies',
-      description: 'Demonstrates priority inversion resolution where a specific host allow rule overrides a wider subnet block rule.',
-      defaultCount: 200,
-      badge: 'Priority Logic',
-    },
-    {
-      id: 'D',
-      title: 'Scenario D: Subnet CIDR Bitmask Filtering',
-      description: 'Evaluates IPv4 32-bit subnet matching across /16 office subnets and /24 DMZ rogue networks.',
-      defaultCount: 400,
-      badge: 'CIDR Math',
-    },
-    {
-      id: 'E',
-      title: 'Scenario E: Non-Terminal Audit Logging Flow',
-      description: 'Demonstrates non-terminal LOG taps recording observation telemetry without halting evaluation of subsequent rules.',
-      defaultCount: 200,
-      badge: 'Audit Tap',
-    },
-    {
-      id: 'F',
-      title: 'Scenario F: Configuration Persistence & Rollback',
-      description: 'Tests transactional loading of rule configurations and validates automatic state rollback upon syntax errors.',
-      defaultCount: 10,
-      badge: 'Transactional',
-    },
-  ];
-
-  const handleRun = async (scenarioId: string, count: number) => {
+  async function run(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setRunning(true);
+    setResult(null);
+    setError('');
     try {
-      setRunning(true);
-      setError(null);
-      const res = await api.runSimulation(scenarioId, count);
-      setResult(res);
-      if (onSimulationRun) onSimulationRun();
-    } catch (err: any) {
-      setError(err.message || 'Simulation run failed');
+      setResult(await api.runSimulation(active.id, benchmark ? packetCount : undefined));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Simulation failed.');
     } finally {
       setRunning(false);
     }
-  };
+  }
 
   return (
-    <div className="space-y-6">
-      {/* Scenario Selection Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {scenarios.map(sc => {
-          const isSelected = activeScenario === sc.id;
-          return (
-            <div
-              key={sc.id}
-              onClick={() => {
-                setActiveScenario(sc.id);
-                setPacketCount(sc.defaultCount);
-              }}
-              className={`p-5 rounded-card border transition-all cursor-pointer flex flex-col justify-between ${
-                isSelected
-                  ? 'bg-card border-primary shadow-hover ring-1 ring-primary'
-                  : 'bg-card border-border-subtle hover:border-border-hover shadow-card'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-bold text-primary px-2 py-0.5 rounded bg-primary-light">
-                    {sc.badge}
-                  </span>
-                  <span className="text-xs font-mono font-semibold text-text-secondary">
-                    #{sc.id}
-                  </span>
-                </div>
-                <h4 className="font-bold text-sm text-text-primary tracking-tight">
-                  {sc.title}
-                </h4>
-                <p className="text-xs text-text-secondary mt-1.5 line-clamp-3">
-                  {sc.description}
-                </p>
-              </div>
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(230px,0.86fr)_minmax(0,2fr)]">
+      <section className="panel overflow-hidden" aria-labelledby="scenario-list">
+        <h3 id="scenario-list" className="border-b border-border-subtle px-4 py-4 text-sm font-semibold">Scenarios</h3>
+        <ul className="grid grid-cols-2 divide-border-subtle sm:grid-cols-3 lg:block lg:divide-y">
+          {scenarios.map(scenario => (
+            <li key={scenario.id}>
+              <button type="button" aria-pressed={scenario.id === activeId} disabled={running} onClick={() => {
+                if (activeId !== scenario.id) {
+                  setActiveId(scenario.id);
+                  setResult(null);
+                  setError('');
+                }
+              }} className="group flex min-h-12 w-full items-center gap-2 px-3 py-2.5 text-left text-xs hover:bg-slate-50 aria-pressed:bg-primary-light aria-pressed:text-primary sm:px-4 lg:text-sm">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border-subtle bg-white font-mono text-[11px] text-text-secondary">{scenario.id}</span>
+                <span className="flex-1 font-medium">{scenario.title}</span>
+                <ChevronRight className="hidden h-4 w-4 shrink-0 text-primary group-aria-pressed:block" aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
 
-              <div className="pt-4 mt-4 border-t border-border-subtle flex items-center justify-between">
-                <span className="text-[11px] text-text-muted font-mono">
-                  Default: {sc.defaultCount.toLocaleString()} pkts
-                </span>
-                <button
-                  type="button"
-                  onClick={e => {
-                    e.stopPropagation();
-                    setActiveScenario(sc.id);
-                    handleRun(sc.id, isSelected ? packetCount : sc.defaultCount);
-                  }}
-                  disabled={running}
-                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-primary hover:bg-primary-hover text-white text-xs font-semibold rounded-lg shadow-sm transition-all disabled:opacity-50"
-                >
-                  <Play className={`w-3 h-3 fill-white ${running && activeScenario === sc.id ? 'animate-spin' : ''}`} />
-                  <span>{running && activeScenario === sc.id ? 'Evaluating in C++...' : 'Run Live'}</span>
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Benchmark Results Display */}
-      {error && (
-        <div className="p-4 bg-rose-50 border border-rose-200 rounded-card text-xs text-rose-700">
-          <p className="font-semibold">Execution Error:</p>
-          <p className="mt-1">{error}</p>
+      <section className="panel min-w-0 space-y-5 px-5 py-5 sm:px-6" aria-labelledby="active-scenario">
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-text-secondary">
+            {benchmark ? <Gauge className="h-4 w-4 text-primary" /> : <FlaskConical className="h-4 w-4 text-primary" />}
+            {benchmark || active.id === 'F' ? 'Saved policy' : 'Built-in policy'}
+          </div>
+          <h3 id="active-scenario" className="text-xl font-semibold tracking-tight">{active.title}</h3>
+          <p className="max-w-xl text-sm text-text-secondary">{active.description}</p>
         </div>
-      )}
+        <form onSubmit={run} className="flex flex-wrap items-end gap-3">
+          {benchmark && (
+            <label className="block w-36 text-xs font-medium text-text-secondary">
+              Packet count
+              <input type="number" min="10" max="500000" step="1" required className="console-field font-mono"
+                value={Number.isNaN(packetCount) ? '' : packetCount} disabled={running}
+                onChange={event => { setPacketCount(event.target.valueAsNumber); setResult(null); setError(''); }} />
+            </label>
+          )}
+          <button type="submit" disabled={running} className="console-primary">
+            {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+            {running ? 'Running…' : benchmark ? 'Run benchmark' : 'Run scenario'}
+          </button>
+          {benchmark && (
+            <button type="button" onClick={onOpenBenchmarks} className="console-secondary">
+              Compare benchmarks
+            </button>
+          )}
+        </form>
 
-      {result && (
-        <div className="bg-card border border-border-subtle rounded-card p-6 shadow-card space-y-6 animate-in fade-in duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-border-subtle gap-2">
-            <div>
-              <div className="flex items-center space-x-2">
-                <Zap className="w-5 h-5 text-amber-500 fill-amber-500" />
-                <h3 className="text-base font-bold text-text-primary tracking-tight">
-                  Live Simulation Execution Results — Scenario {result.scenario}
-                </h3>
-              </div>
-              <p className="text-xs text-text-secondary mt-0.5">
-                Evaluated through the C++ FirewallEngine native pipeline.
-              </p>
-            </div>
-            <div className="flex items-center space-x-4">
-              <span className="text-xs text-text-secondary">
-                Duration:{' '}
-                <strong className="text-text-primary font-mono">
-                  {result.elapsedSeconds.toFixed(4)}s
-                </strong>
-              </span>
-            </div>
-          </div>
-
-          {/* Metric KPI Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-slate-50/70 p-4 rounded-xl border border-border-subtle">
-              <div className="flex items-center space-x-2 text-text-secondary text-xs mb-1">
-                <BarChart2 className="w-4 h-4 text-primary" />
-                <span>Total Evaluated</span>
-              </div>
-              <p className="text-xl font-extrabold text-text-primary">
-                {result.packetsProcessed.toLocaleString()}
-              </p>
-            </div>
-
-            <div className="bg-slate-50/70 p-4 rounded-xl border border-border-subtle">
-              <div className="flex items-center space-x-2 text-text-secondary text-xs mb-1">
-                <TrendingUp className="w-4 h-4 text-allow-text" />
-                <span>Evaluated Throughput</span>
-              </div>
-              <p className="text-xl font-extrabold text-text-primary font-mono">
-                {result.throughputPps >= 1000000
-                  ? `${(result.throughputPps / 1000000).toFixed(2)} Mpps`
-                  : `${Math.round(result.throughputPps).toLocaleString()} pkts/s`}
-              </p>
-            </div>
-
-            <div className="bg-slate-50/70 p-4 rounded-xl border border-border-subtle">
-              <div className="flex items-center space-x-2 text-text-secondary text-xs mb-1">
-                <CheckCircle2 className="w-4 h-4 text-allow-text" />
-                <span>Allowed Packets</span>
-              </div>
-              <p className="text-xl font-extrabold text-allow-text">
-                {result.packetsAllowed.toLocaleString()}
-              </p>
-            </div>
-
-            <div className="bg-slate-50/70 p-4 rounded-xl border border-border-subtle">
-              <div className="flex items-center space-x-2 text-text-secondary text-xs mb-1">
-                <Ban className="w-4 h-4 text-block-text" />
-                <span>Blocked / Rejected</span>
-              </div>
-              <p className="text-xl font-extrabold text-block-text">
-                {(result.packetsBlocked + result.packetsRejected).toLocaleString()}
-              </p>
-            </div>
-          </div>
-
-          {/* Rule Hits Table */}
-          {result.ruleHitCounts && Object.keys(result.ruleHitCounts).length > 0 && (
-            <div>
-              <h4 className="text-xs font-bold text-text-primary uppercase tracking-wider mb-3">
-                Rule Policy Match Tallies
-              </h4>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-                {Object.entries(result.ruleHitCounts).map(([rId, hits]) => (
-                  <div key={rId} className="bg-slate-50 p-3 rounded-lg border border-border-subtle text-center">
-                    <span className="text-[11px] font-mono text-text-secondary">Rule #{rId}</span>
-                    <p className="text-sm font-bold text-primary mt-0.5">{hits.toLocaleString()}</p>
-                  </div>
-                ))}
-              </div>
+        <div className="border-t border-border-subtle pt-4" aria-live="polite" aria-busy={running}>
+          {error && <p role="alert" className="rounded-lg bg-block-bg p-3 text-sm text-block-text">{error}</p>}
+          {result && (
+            <div className="space-y-4">
+              <h4 className="text-sm font-semibold">Results</h4>
+              {result.configuration ? <ConfigurationResult trial={result.configuration} /> : <RunSummary result={result} />}
+              {result.observations.length > 0 && <ObservationList observations={result.observations} />}
+              {benchmark && (
+                <p className="text-xs leading-relaxed text-text-secondary">
+                  {result.ruleCount} rules loaded. Timing covers the C++ evaluation loop with audit output disabled. Packet generation and API overhead are excluded.
+                </p>
+              )}
             </div>
           )}
+          {!result && !error && (
+            <p className="text-xs leading-relaxed text-text-secondary">
+              {running ? 'Waiting for the C++ engine.' : 'Scenario results are separate from dashboard counters and audit history.'}
+            </p>
+          )}
         </div>
-      )}
+      </section>
     </div>
   );
-};
+}

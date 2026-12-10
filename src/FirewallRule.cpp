@@ -17,7 +17,8 @@ void FirewallRule::addCondition(std::unique_ptr<RuleCondition> cond) {
     conditions.push_back(std::move(cond));
 }
 
-bool FirewallRule::matches(const Packet& pkt) const {
+bool FirewallRule::matches(const Packet& pkt, std::vector<ConditionEvaluation>* trace,
+                           uint64_t* conditionsChecked) const {
     if (!enabled) {
         return false;
     }
@@ -25,7 +26,12 @@ bool FirewallRule::matches(const Packet& pkt) const {
         return false; // Rules without conditions do not match by policy
     }
     for (const auto& cond : conditions) {
-        if (!cond->matches(pkt)) {
+        if (conditionsChecked) ++*conditionsChecked;
+        const bool matched = cond->matches(pkt);
+        if (trace) {
+            trace->push_back({cond->getDescription(), matched});
+        }
+        if (!matched) {
             return false;
         }
     }

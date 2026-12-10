@@ -3,7 +3,7 @@ echo ====================================================
 echo Building Firewall Rule Engine in C++17...
 echo ====================================================
 
-g++ -std=c++17 -Wall -Wextra -Wpedantic -O2 -Iinclude src/Packet.cpp src/RuleCondition.cpp src/FirewallRule.cpp src/RuleManager.cpp src/Statistics.cpp src/AuditLogger.cpp src/FirewallEngine.cpp src/ConfigurationManager.cpp src/PacketGenerator.cpp src/SimulationRunner.cpp main.cpp -o firewall.exe
+g++ -std=c++17 -Wall -Wextra -Wpedantic -O2 -Iinclude src/Packet.cpp src/RuleCondition.cpp src/FirewallRule.cpp src/RuleManager.cpp src/Statistics.cpp src/AuditLogger.cpp src/FirewallEngine.cpp src/ConfigurationManager.cpp src/PacketGenerator.cpp src/SimulationRunner.cpp src/BenchmarkRunner.cpp main.cpp -o firewall.exe
 
 if %ERRORLEVEL% EQU 0 (
     if not exist "build\Debug" mkdir "build\Debug"
@@ -30,4 +30,5 @@ if %ERRORLEVEL% EQU 0 (
 ) else (
     echo.
     echo TEST SUITE BUILD FAILED!
+    exit /b 1
 )

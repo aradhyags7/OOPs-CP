@@ -46,6 +46,8 @@ export interface DashboardData {
   summary: SummaryStats;
   topRules: RuleHitItem[];
   recentDecisions: DecisionRecord[];
+  defaultPolicy: PacketDecision;
+  enabledRuleCount: number;
   engineStatus: string;
 }
 
@@ -56,6 +58,14 @@ export interface FirewallRuleItem {
   action: 'ALLOW' | 'BLOCK' | 'REJECT' | 'LOG';
   name: string;
   conditions: string;
+  conditionSpecs: string[];
+}
+
+export interface RuleInput {
+  priority: number;
+  action: FirewallRuleItem['action'];
+  name: string;
+  conditions: string[];
 }
 
 export interface RulesResponse {
@@ -69,25 +79,35 @@ export interface PacketInspectRequest {
   dstIP: string;
   srcPort: number;
   dstPort: number;
-  protocol: string;
-  direction: string;
+  protocol: ProtocolType;
+  direction: DirectionType;
 }
 
-export interface PacketInspectResponse {
-  status: string;
-  packet: {
-    srcIP: string;
-    dstIP: string;
-    srcPort: number;
-    dstPort: number;
-    protocol: string;
-    direction: string;
-  };
-  decision: 'ALLOWED' | 'BLOCKED' | 'REJECTED';
+export type PacketDecision = 'ALLOWED' | 'BLOCKED' | 'REJECTED';
+
+export interface PacketVerdict {
+  packet: PacketInspectRequest;
+  decision: PacketDecision;
   matchedRuleId: number;
   matchedRuleName: string;
   reason: string;
   loggedRuleIds: number[];
+}
+
+export interface RuleEvaluation {
+  id: number;
+  priority: number;
+  name: string;
+  action: FirewallRuleItem['action'];
+  outcome: 'DISABLED' | 'NO_MATCH' | 'LOGGED' | 'TERMINAL';
+  conditions: { description: string; matched: boolean }[];
+}
+
+export interface PacketInspectResponse extends PacketVerdict {
+  status: string;
+  packetId: number;
+  remainingRules: number;
+  trace: RuleEvaluation[];
 }
 
 export interface SimulationResult {
@@ -95,11 +115,47 @@ export interface SimulationResult {
   scenario: string;
   elapsedSeconds: number;
   throughputPps: number;
+  ruleCount: number;
   packetsProcessed: number;
   packetsAllowed: number;
   packetsBlocked: number;
   packetsRejected: number;
+  defaultPolicyHits: number;
+  loggingEvents: number;
   ruleHitCounts: Record<string, number>;
+  observations: (PacketVerdict & { label: string })[];
+  configuration?: {
+    validLoaded: boolean;
+    invalidRejected: boolean;
+    rulesBefore: number;
+    rulesAfter: number;
+    diagnostic: string;
+  };
+}
+
+export type BenchmarkStudy = 'volume' | 'rules' | 'position' | 'conditions' | 'traffic';
+
+export interface BenchmarkCase {
+  label: string;
+  value: number;
+  packetCount: number;
+  ruleCount: number;
+  enabledRules: number;
+  rulesVisited: number;
+  conditionsChecked: number;
+  allowed: number;
+  blocked: number;
+  rejected: number;
+  defaultHits: number;
+  logEvents: number;
+  trialSeconds: number[];
+}
+
+export interface BenchmarkResult {
+  study: BenchmarkStudy;
+  basePackets: number;
+  trials: number;
+  cases: BenchmarkCase[];
 }
 
 export interface AuditResponse {

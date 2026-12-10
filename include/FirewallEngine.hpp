@@ -20,6 +20,22 @@ struct EvaluationResult {
     double timestamp{0.0};
 };
 
+enum class RuleOutcome { Disabled, NoMatch, Logged, Terminal };
+
+struct RuleEvaluation {
+    int id;
+    int priority;
+    std::string name;
+    std::string action;
+    RuleOutcome outcome;
+    std::vector<ConditionEvaluation> conditions;
+};
+
+struct EvaluationWork {
+    uint64_t rulesVisited{0};
+    uint64_t conditionsChecked{0};
+};
+
 class FirewallEngine {
 private:
     RuleManager& ruleManager;
@@ -29,9 +45,10 @@ private:
     bool verboseTrace{false};
 
 public:
-    explicit FirewallEngine(RuleManager& rm);
+    explicit FirewallEngine(RuleManager& rm, bool enableAudit = true);
 
-    EvaluationResult processPacket(const Packet& pkt);
+    EvaluationResult processPacket(const Packet& pkt, std::vector<RuleEvaluation>* trace = nullptr,
+                                   EvaluationWork* work = nullptr);
 
     void setDefaultPolicy(Decision policy) noexcept { defaultPolicy = policy; }
     Decision getDefaultPolicy() const noexcept { return defaultPolicy; }

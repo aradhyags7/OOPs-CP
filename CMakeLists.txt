@@ -25,6 +25,7 @@ set(COMMON_SOURCES
     src/ConfigurationManager.cpp
     src/PacketGenerator.cpp
     src/SimulationRunner.cpp
+    src/BenchmarkRunner.cpp
 )
 
 # Interactive Firewall Application

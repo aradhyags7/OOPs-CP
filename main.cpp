@@ -1,9 +1,12 @@
 #include "FirewallEngine.hpp"
+#include "BenchmarkRunner.hpp"
 #include "SimulationRunner.hpp"
 #include "ConfigurationManager.hpp"
 #include "PacketGenerator.hpp"
+#include <iomanip>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string>
 
 using namespace std;
@@ -107,19 +110,175 @@ void handleManualPacket(FirewallEngine& engine) {
     }
 }
 
-int handleJsonCli(int argc, char* argv[]) {
-    RuleManager ruleManager;
-    FirewallEngine engine(ruleManager);
-    SimulationRunner runner(engine);
+static std::string jsonString(const std::string& value) {
+    std::ostringstream out;
+    out << '"';
+    for (unsigned char ch : value) {
+        switch (ch) {
+            case '"': out << "\\\""; break;
+            case '\\': out << "\\\\"; break;
+            case '\n': out << "\\n"; break;
+            case '\r': out << "\\r"; break;
+            case '\t': out << "\\t"; break;
+            default:
+                if (ch < 0x20) {
+                    out << "\\u00" << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(ch);
+                } else {
+                    out << static_cast<char>(ch);
+                }
+        }
+    }
+    out << '"';
+    return out.str();
+}
 
-    std::string confPath = "rules/sample_rules.conf";
+static int jsonError(const std::string& message) {
+    std::cout << "{\"status\": \"error\", \"message\": " << jsonString(message) << "}\n";
+    return 1;
+}
+
+static void writeJsonPacket(const Packet& packet) {
+    std::cout << "{\"srcIP\": " << jsonString(Packet::ipToString(packet.srcIP))
+              << ", \"dstIP\": " << jsonString(Packet::ipToString(packet.dstIP))
+              << ", \"srcPort\": " << packet.srcPort
+              << ", \"dstPort\": " << packet.dstPort
+              << ", \"protocol\": " << jsonString(packet.getProtocolString())
+              << ", \"direction\": " << jsonString(packet.getDirectionString()) << "}";
+}
+
+static void writeJsonVerdict(const EvaluationResult& result) {
+    std::cout << "\"decision\": " << jsonString(AuditLogger::decisionToString(result.finalDecision))
+              << ", \"matchedRuleId\": " << result.matchedRuleId
+              << ", \"matchedRuleName\": " << jsonString(result.matchedRuleName)
+              << ", \"reason\": " << jsonString(result.reason)
+              << ", \"loggedRuleIds\": [";
+    for (size_t i = 0; i < result.loggedRuleIds.size(); ++i) {
+        if (i > 0) std::cout << ", ";
+        std::cout << result.loggedRuleIds[i];
+    }
+    std::cout << "]";
+}
+
+static const char* ruleOutcomeName(RuleOutcome outcome) {
+    switch (outcome) {
+        case RuleOutcome::Disabled: return "DISABLED";
+        case RuleOutcome::NoMatch: return "NO_MATCH";
+        case RuleOutcome::Logged: return "LOGGED";
+        case RuleOutcome::Terminal: return "TERMINAL";
+    }
+    return "";
+}
+
+static void writeJsonTrace(const std::vector<RuleEvaluation>& trace) {
+    std::cout << "[";
+    for (size_t i = 0; i < trace.size(); ++i) {
+        const auto& step = trace[i];
+        if (i > 0) std::cout << ", ";
+        std::cout << "{\"id\": " << step.id
+                  << ", \"priority\": " << step.priority
+                  << ", \"name\": " << jsonString(step.name)
+                  << ", \"action\": " << jsonString(step.action)
+                  << ", \"outcome\": " << jsonString(ruleOutcomeName(step.outcome))
+                  << ", \"conditions\": [";
+        for (size_t j = 0; j < step.conditions.size(); ++j) {
+            const auto& condition = step.conditions[j];
+            if (j > 0) std::cout << ", ";
+            std::cout << "{\"description\": " << jsonString(condition.description)
+                      << ", \"matched\": " << (condition.matched ? "true" : "false") << "}";
+        }
+        std::cout << "]}";
+    }
+    std::cout << "]";
+}
+
+static ActionType parseAction(const std::string& action) {
+    if (action == "ALLOW") return ActionType::ALLOW;
+    if (action == "BLOCK") return ActionType::BLOCK;
+    if (action == "REJECT") return ActionType::REJECT;
+    if (action == "LOG") return ActionType::LOG;
+    throw std::invalid_argument("Unknown rule action: " + action);
+}
+
+static void addRuleConditions(FirewallRule& rule, int argc, char* argv[]) {
+    if (std::string(argv[6]) == "--conditions") {
+        for (int i = 7; i < argc; ++i) {
+            rule.addCondition(ConfigurationManager::parseCondition(argv[i]));
+        }
+        return;
+    }
+
+    // Keep the original positional JSON CLI syntax available.
+    const std::string protocol = argv[6];
+    const std::string port = argv[7];
+    const std::string cidr = argv[8];
+    const std::string direction = argv[9];
+    if (protocol != "ANY") rule.addCondition(ConfigurationManager::parseCondition("PROTO " + protocol));
+    if (port != "0") rule.addCondition(ConfigurationManager::parseCondition("PORT DST " + port));
+    if (cidr != "ANY" && !cidr.empty()) rule.addCondition(ConfigurationManager::parseCondition("IP SRC " + cidr));
+    if (direction != "ANY") rule.addCondition(ConfigurationManager::parseCondition("DIR " + direction));
+}
+
+static int runJsonBenchmark(int argc, char* argv[], const std::string& policyFile) {
+    if (argc != 5) return jsonError("Usage: --json-benchmark <study> <packets> <trials>");
+    const std::string study = argv[2];
+    try {
+        size_t consumed = 0;
+        const auto packets = std::stoull(argv[3], &consumed);
+        if (argv[3][consumed] != '\0' || packets < 10000 || packets > 100000) {
+            return jsonError("Benchmark packet count must be from 10000 through 100000");
+        }
+        const auto trials = std::stoull(argv[4], &consumed);
+        if (argv[4][consumed] != '\0' || (trials != 3 && trials != 5 && trials != 7)) {
+            return jsonError("Choose 3, 5 or 7 trials");
+        }
+        const auto results = runBenchmarkStudy(study, packets, trials, policyFile);
+        std::cout << std::setprecision(12) << "{\"status\":\"success\",\"study\":" << jsonString(study)
+                  << ",\"basePackets\":" << packets << ",\"trials\":" << trials << ",\"cases\":[";
+        for (size_t i = 0; i < results.size(); ++i) {
+            if (i > 0) std::cout << ',';
+            const auto& item = results[i];
+            std::cout << "{\"label\":" << jsonString(item.label)
+                      << ",\"value\":" << item.value
+                      << ",\"packetCount\":" << item.packetCount
+                      << ",\"ruleCount\":" << item.ruleCount
+                      << ",\"enabledRules\":" << item.enabledRules
+                      << ",\"rulesVisited\":" << item.work.rulesVisited
+                      << ",\"conditionsChecked\":" << item.work.conditionsChecked
+                      << ",\"allowed\":" << item.verdicts.getPacketsAllowed()
+                      << ",\"blocked\":" << item.verdicts.getPacketsBlocked()
+                      << ",\"rejected\":" << item.verdicts.getPacketsRejected()
+                      << ",\"defaultHits\":" << item.verdicts.getDefaultPolicyHits()
+                      << ",\"logEvents\":" << item.verdicts.getLoggingEventsRecorded()
+                      << ",\"trialSeconds\":[";
+            for (size_t j = 0; j < item.trialSeconds.size(); ++j) {
+                if (j > 0) std::cout << ',';
+                std::cout << item.trialSeconds[j];
+            }
+            std::cout << "]}";
+        }
+        std::cout << "]}\n";
+        return 0;
+    } catch (const std::exception& error) {
+        return jsonError(error.what());
+    }
+}
+
+int handleJsonCli(int argc, char* argv[]) {
+    const std::string cmd = argv[1];
+    const std::string confPath = "rules/sample_rules.conf";
+    if (cmd == "--json-benchmark") return runJsonBenchmark(argc, argv, confPath);
+
+    RuleManager ruleManager;
+    FirewallEngine engine(ruleManager, cmd == "--json-inspect");
+
     std::string statsPath = "state/engine_stats.conf";
     std::string err;
-    ConfigurationManager::loadConfiguration(confPath, ruleManager, err);
-    engine.getStatistics().loadFromFile(statsPath);
+    if (cmd != "--json-scenario" && cmd != "--json-stats" && cmd != "--json-reset-stats"
+        && !ConfigurationManager::loadConfiguration(confPath, ruleManager, err)) {
+        return jsonError("Could not load firewall rules: " + err);
+    }
     engine.getLogger().setConsoleOutput(false);
-
-    std::string cmd = argv[1];
+    const auto saveRules = [&] { return ConfigurationManager::saveConfiguration(confPath, ruleManager, err); };
 
     if (cmd == "--json-rules") {
         std::cout << "{\n  \"status\": \"success\",\n  \"defaultPolicy\": \""
@@ -132,9 +291,15 @@ int handleJsonCli(int argc, char* argv[]) {
                       << "      \"priority\": " << r.getPriority() << ",\n"
                       << "      \"enabled\": " << (r.isEnabled() ? "true" : "false") << ",\n"
                       << "      \"action\": \"" << r.getActionString() << "\",\n"
-                      << "      \"name\": \"" << r.getName() << "\",\n"
-                      << "      \"conditions\": \"" << r.getConditionsSummary() << "\"\n"
-                      << "    }" << (i + 1 < rules.size() ? "," : "") << "\n";
+                      << "      \"name\": " << jsonString(r.getName()) << ",\n"
+                      << "      \"conditions\": " << jsonString(r.getConditionsSummary()) << ",\n"
+                      << "      \"conditionSpecs\": [";
+            const auto& conditions = r.getConditions();
+            for (size_t j = 0; j < conditions.size(); ++j) {
+                if (j > 0) std::cout << ", ";
+                std::cout << jsonString(ConfigurationManager::describeCondition(*conditions[j]));
+            }
+            std::cout << "]\n    }" << (i + 1 < rules.size() ? "," : "") << "\n";
         }
         std::cout << "  ]\n}\n";
         return 0;
@@ -145,48 +310,53 @@ int handleJsonCli(int argc, char* argv[]) {
             std::cout << "{\"status\": \"error\", \"message\": \"Usage: --json-inspect <srcIP> <dstIP> <srcPort> <dstPort> <proto> <dir>\"}\n";
             return 1;
         }
-        std::string srcIP = argv[2];
-        std::string dstIP = argv[3];
-        uint16_t srcPort = static_cast<uint16_t>(std::stoi(argv[4]));
-        uint16_t dstPort = static_cast<uint16_t>(std::stoi(argv[5]));
-        std::string protoStr = argv[6];
-        std::string dirStr = argv[7];
-
-        Protocol proto = Protocol::TCP;
-        if (protoStr == "UDP") proto = Protocol::UDP;
-        else if (protoStr == "ICMP") proto = Protocol::ICMP;
-
-        Direction dir = (dirStr == "OUTBOUND") ? Direction::OUTBOUND : Direction::INBOUND;
-
         try {
-            Packet pkt(1, Packet::parseIPv4(srcIP), Packet::parseIPv4(dstIP), srcPort, dstPort, proto, dir, 512, 0.0);
-            EvaluationResult res = engine.processPacket(pkt);
-
-            // Persist updated engine statistics
-            engine.getStatistics().saveToFile(statsPath);
-
-            std::cout << "{\n  \"status\": \"success\",\n"
-                      << "  \"packet\": {\n"
-                      << "    \"srcIP\": \"" << srcIP << "\",\n"
-                      << "    \"dstIP\": \"" << dstIP << "\",\n"
-                      << "    \"srcPort\": " << srcPort << ",\n"
-                      << "    \"dstPort\": " << dstPort << ",\n"
-                      << "    \"protocol\": \"" << protoStr << "\",\n"
-                      << "    \"direction\": \"" << dirStr << "\"\n"
-                      << "  },\n"
-                      << "  \"decision\": \"" << AuditLogger::decisionToString(res.finalDecision) << "\",\n"
-                      << "  \"matchedRuleId\": " << res.matchedRuleId << ",\n"
-                      << "  \"matchedRuleName\": \"" << res.matchedRuleName << "\",\n"
-                      << "  \"reason\": \"" << res.reason << "\",\n"
-                      << "  \"loggedRuleIds\": [";
-            for (size_t i = 0; i < res.loggedRuleIds.size(); ++i) {
-                std::cout << res.loggedRuleIds[i] << (i + 1 < res.loggedRuleIds.size() ? ", " : "");
+            const std::string protoStr = argv[6];
+            const std::string dirStr = argv[7];
+            if (protoStr != "TCP" && protoStr != "UDP" && protoStr != "ICMP") {
+                return jsonError("Protocol must be TCP, UDP or ICMP");
             }
-            std::cout << "]\n}\n";
+            if (dirStr != "INBOUND" && dirStr != "OUTBOUND") {
+                return jsonError("Direction must be INBOUND or OUTBOUND");
+            }
+            auto parsePort = [](const std::string& text) {
+                size_t consumed = 0;
+                int port = std::stoi(text, &consumed);
+                if (consumed != text.size() || port < 0 || port > 65535) {
+                    throw std::invalid_argument("Ports must be integers from 0 through 65535");
+                }
+                return static_cast<uint16_t>(port);
+            };
+            auto srcPort = parsePort(argv[4]);
+            auto dstPort = parsePort(argv[5]);
+            Protocol proto = Protocol::TCP;
+            if (protoStr == "UDP") proto = Protocol::UDP;
+            if (protoStr == "ICMP") {
+                proto = Protocol::ICMP;
+                srcPort = dstPort = 0;
+            }
+            const Direction dir = dirStr == "OUTBOUND" ? Direction::OUTBOUND : Direction::INBOUND;
+
+            engine.getStatistics().loadFromFile(statsPath);
+            Packet pkt(engine.getStatistics().getPacketsProcessed() + 1,
+                       Packet::parseIPv4(argv[2]), Packet::parseIPv4(argv[3]),
+                       srcPort, dstPort, proto, dir, 512, 0.0);
+            std::vector<RuleEvaluation> trace;
+            const EvaluationResult result = engine.processPacket(pkt, &trace);
+            if (!engine.getStatistics().saveToFile(statsPath)) {
+                return jsonError("Could not save firewall statistics");
+            }
+
+            std::cout << "{\"status\": \"success\", \"packetId\": " << pkt.id << ", \"packet\": ";
+            writeJsonPacket(pkt);
+            std::cout << ", ";
+            writeJsonVerdict(result);
+            std::cout << ", \"remainingRules\": " << ruleManager.size() - trace.size() << ", \"trace\": ";
+            writeJsonTrace(trace);
+            std::cout << "}\n";
             return 0;
         } catch (const std::exception& e) {
-            std::cout << "{\"status\": \"error\", \"message\": \"" << e.what() << "\"}\n";
-            return 1;
+            return jsonError(e.what());
         }
     }
 
@@ -214,50 +384,69 @@ int handleJsonCli(int argc, char* argv[]) {
 
     if (cmd == "--json-reset-stats") {
         engine.getStatistics().reset();
-        engine.getStatistics().saveToFile(statsPath);
+        if (!engine.getStatistics().saveToFile(statsPath)) {
+            return jsonError("Could not reset firewall statistics");
+        }
         std::cout << "{\"status\": \"success\", \"message\": \"Statistics reset to zero\"}\n";
         return 0;
     }
 
     if (cmd == "--json-scenario") {
-        std::string sc = (argc > 2) ? argv[2] : "G";
-        size_t count = (argc > 3) ? std::stoull(argv[3]) : 50000;
+        const std::string sc = argc > 2 ? argv[2] : "G";
+        if (sc.size() != 1 || sc[0] < 'A' || sc[0] > 'G') {
+            return jsonError("Scenario must be A through G");
+        }
+        size_t count = 50000;
+        if (sc == "G") {
+            try {
+                if (argc > 3) {
+                    size_t consumed = 0;
+                    count = std::stoull(argv[3], &consumed);
+                    if (argv[3][consumed] != '\0' || count < 10 || count > 500000) {
+                        return jsonError("Benchmark packet count must be from 10 through 500000");
+                    }
+                }
+            } catch (const std::exception&) {
+                return jsonError("Benchmark packet count must be from 10 through 500000");
+            }
+            if (!ConfigurationManager::loadConfiguration(confPath, ruleManager, err)) {
+                return jsonError("Could not load firewall rules: " + err);
+            }
+        }
 
-        Statistics cumulativeStats;
-        cumulativeStats.loadFromFile(statsPath);
-
-        engine.getLogger().setConsoleOutput(false);
-        engine.getLogger().setFileOutput(true);
-        engine.getLogger().setCsvOutput(true);
-
-        auto t0 = std::chrono::high_resolution_clock::now();
+        std::vector<ScenarioObservation> observations;
+        SimulationRunner runner(engine, &observations);
+        ConfigurationTrial configTrial{};
+        double evaluationSeconds = 0.0;
+        auto* stdoutBuffer = std::cout.rdbuf(std::cerr.rdbuf());
+        const auto start = std::chrono::steady_clock::now();
         if (sc == "A") runner.runScenarioA_BasicFiltering();
         else if (sc == "B") runner.runScenarioB_PortFiltering();
         else if (sc == "C") runner.runScenarioC_RulePriority();
         else if (sc == "D") runner.runScenarioD_SubnetFiltering();
         else if (sc == "E") runner.runScenarioE_AuditLogging();
-        else if (sc == "F") runner.runScenarioF_ConfigurationPersistence();
-        else runner.runScenarioG_BatchBenchmark(count);
-        auto t1 = std::chrono::high_resolution_clock::now();
+        else if (sc == "F") configTrial = runner.runScenarioF_ConfigurationPersistence();
+        else evaluationSeconds = runner.runScenarioG_BatchBenchmark(count);
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        std::cout.rdbuf(stdoutBuffer);
 
-        std::chrono::duration<double> elapsed = t1 - t0;
-        double sec = elapsed.count();
+        const double seconds = sc == "G" ? evaluationSeconds : elapsed.count();
         const auto& stats = engine.getStatistics();
-        uint64_t total = stats.getPacketsProcessed();
-        double pps = (sec > 0.0) ? (static_cast<double>(total) / sec) : 0.0;
+        const bool measured = sc == "G" && seconds > 0.0;
+        const double pps = measured ? static_cast<double>(stats.getPacketsProcessed()) / seconds : 0.0;
 
-        // Accumulate and persist total metrics
-        cumulativeStats.accumulate(stats);
-        cumulativeStats.saveToFile(statsPath);
-
-        std::cout << "{\n  \"status\": \"success\",\n"
+        std::cout << std::defaultfloat << std::setprecision(10)
+                  << "{\n  \"status\": \"success\",\n"
                   << "  \"scenario\": \"" << sc << "\",\n"
-                  << "  \"elapsedSeconds\": " << sec << ",\n"
+                  << "  \"elapsedSeconds\": " << seconds << ",\n"
                   << "  \"throughputPps\": " << pps << ",\n"
+                  << "  \"ruleCount\": " << ruleManager.size() << ",\n"
                   << "  \"packetsProcessed\": " << stats.getPacketsProcessed() << ",\n"
                   << "  \"packetsAllowed\": " << stats.getPacketsAllowed() << ",\n"
                   << "  \"packetsBlocked\": " << stats.getPacketsBlocked() << ",\n"
                   << "  \"packetsRejected\": " << stats.getPacketsRejected() << ",\n"
+                  << "  \"defaultPolicyHits\": " << stats.getDefaultPolicyHits() << ",\n"
+                  << "  \"loggingEvents\": " << stats.getLoggingEventsRecorded() << ",\n"
                   << "  \"ruleHitCounts\": {\n";
         const auto& hits = stats.getRuleHitCounts();
         size_t hCount = 0;
@@ -265,7 +454,26 @@ int handleJsonCli(int argc, char* argv[]) {
             std::cout << "    \"" << kv.first << "\": " << kv.second
                       << (++hCount < hits.size() ? "," : "") << "\n";
         }
-        std::cout << "  }\n}\n";
+        std::cout << "  },\n  \"observations\": [";
+        for (size_t i = 0; i < observations.size(); ++i) {
+            const auto& observation = observations[i];
+            if (i > 0) std::cout << ", ";
+            std::cout << "{\"label\": " << jsonString(observation.label) << ", \"packet\": ";
+            writeJsonPacket(observation.packet);
+            std::cout << ", ";
+            writeJsonVerdict(observation.result);
+            std::cout << "}";
+        }
+        std::cout << "]";
+        if (sc == "F") {
+            std::cout << ",\n  \"configuration\": {"
+                      << "\"validLoaded\": " << (configTrial.validLoaded ? "true" : "false")
+                      << ", \"invalidRejected\": " << (configTrial.invalidRejected ? "true" : "false")
+                      << ", \"rulesBefore\": " << configTrial.rulesBefore
+                      << ", \"rulesAfter\": " << configTrial.rulesAfter
+                      << ", \"diagnostic\": " << jsonString(configTrial.diagnostic) << "}";
+        }
+        std::cout << "\n}\n";
         return 0;
     }
 
@@ -280,8 +488,7 @@ int handleJsonCli(int argc, char* argv[]) {
             std::cout << "{\"status\": \"error\", \"message\": \"Rule ID not found\"}\n";
             return 1;
         }
-        std::string saveErr;
-        ConfigurationManager::saveConfiguration(confPath, ruleManager, saveErr);
+        if (!saveRules()) return jsonError(err);
         std::cout << "{\"status\": \"success\", \"ruleId\": " << rId << ", \"enabled\": " << (enable ? "true" : "false") << "}\n";
         return 0;
     }
@@ -297,8 +504,7 @@ int handleJsonCli(int argc, char* argv[]) {
             std::cout << "{\"status\": \"error\", \"message\": \"Rule ID not found\"}\n";
             return 1;
         }
-        std::string saveErr;
-        ConfigurationManager::saveConfiguration(confPath, ruleManager, saveErr);
+        if (!saveRules()) return jsonError(err);
         std::cout << "{\"status\": \"success\", \"ruleId\": " << rId << ", \"priority\": " << prio << "}\n";
         return 0;
     }
@@ -313,134 +519,38 @@ int handleJsonCli(int argc, char* argv[]) {
             std::cout << "{\"status\": \"error\", \"message\": \"Rule ID not found\"}\n";
             return 1;
         }
-        std::string saveErr;
-        ConfigurationManager::saveConfiguration(confPath, ruleManager, saveErr);
+        if (!saveRules()) return jsonError(err);
         std::cout << "{\"status\": \"success\", \"ruleId\": " << rId << "}\n";
         return 0;
     }
 
-    if (cmd == "--json-add-rule") {
-        // Usage: --json-add-rule <id> <priority> <action> <name> <proto> <dstPort> <srcCidr> <dir>
-        if (argc < 10) {
-            std::cout << "{\"status\": \"error\", \"message\": \"Usage: --json-add-rule <id> <priority> <action> <name> <proto> <dstPort> <srcCidr> <dir>\"}\n";
-            return 1;
+    if (cmd == "--json-add-rule" || cmd == "--json-edit-rule") {
+        if (argc < 7 || (std::string(argv[6]) != "--conditions" && argc < 10)) {
+            return jsonError("Expected ID, priority, action, name and rule conditions");
         }
         try {
-            int id = std::stoi(argv[2]);
-            int priority = std::stoi(argv[3]);
-            std::string actionStr = argv[4];
-            std::string name = argv[5];
-            std::string protoStr = argv[6];
-            int port = std::stoi(argv[7]);
-            std::string cidr = argv[8];
-            std::string dirStr = argv[9];
-
-            ActionType act = ActionType::BLOCK;
-            if (actionStr == "ALLOW") act = ActionType::ALLOW;
-            else if (actionStr == "REJECT") act = ActionType::REJECT;
-            else if (actionStr == "LOG") act = ActionType::LOG;
-
-            FirewallRule rule(id, priority, true, name, act);
-
-            if (protoStr != "ANY") {
-                ProtocolMatch pm = ProtocolMatch::ANY;
-                if (protoStr == "TCP") pm = ProtocolMatch::TCP;
-                else if (protoStr == "UDP") pm = ProtocolMatch::UDP;
-                else if (protoStr == "ICMP") pm = ProtocolMatch::ICMP;
-                rule.addCondition(std::make_unique<ProtocolCondition>(pm));
+            const int id = std::stoi(argv[2]);
+            const int priority = std::stoi(argv[3]);
+            const std::string name = argv[5];
+            if (name.find_first_of("\"\r\n") != std::string::npos) {
+                return jsonError("Rule names must fit on one line and cannot contain double quotes");
             }
+            const bool editing = cmd == "--json-edit-rule";
+            const FirewallRule* existing = ruleManager.findRuleById(id);
+            if (editing && !existing) return jsonError("Rule ID not found");
+            if (!editing && existing) return jsonError("Rule ID already in use");
 
-            if (port > 0 && port <= 65535) {
-                rule.addCondition(std::make_unique<PortCondition>(static_cast<uint16_t>(port), PortField::DESTINATION));
-            }
+            FirewallRule rule(id, priority, !editing || existing->isEnabled(), name, parseAction(argv[4]));
+            addRuleConditions(rule, argc, argv);
+            if (rule.getConditionCount() == 0) return jsonError("Add at least one condition");
 
-            if (cidr != "ANY" && !cidr.empty()) {
-                rule.addCondition(std::make_unique<IPCondition>(cidr, IPField::SOURCE));
-            }
-
-            if (dirStr != "ANY") {
-                DirectionMatch dm = (dirStr == "OUTBOUND") ? DirectionMatch::OUTBOUND : DirectionMatch::INBOUND;
-                rule.addCondition(std::make_unique<DirectionCondition>(dm));
-            }
-
-            if (!ruleManager.addRule(std::move(rule))) {
-                std::cout << "{\"status\": \"error\", \"message\": \"Failed to add rule (duplicate ID or 0 conditions)\"}\n";
-                return 1;
-            }
-
-            std::string saveErr;
-            ConfigurationManager::saveConfiguration(confPath, ruleManager, saveErr);
+            if (editing) ruleManager.updateRule(std::move(rule));
+            else ruleManager.addRule(std::move(rule));
+            if (!saveRules()) return jsonError(err);
             std::cout << "{\"status\": \"success\", \"ruleId\": " << id << "}\n";
             return 0;
         } catch (const std::exception& e) {
-            std::cout << "{\"status\": \"error\", \"message\": \"" << e.what() << "\"}\n";
-            return 1;
-        }
-    }
-
-    if (cmd == "--json-edit-rule") {
-        // Usage: --json-edit-rule <id> <priority> <action> <name> <proto> <dstPort> <srcCidr> <dir>
-        if (argc < 10) {
-            std::cout << "{\"status\": \"error\", \"message\": \"Usage: --json-edit-rule <id> <priority> <action> <name> <proto> <dstPort> <srcCidr> <dir>\"}\n";
-            return 1;
-        }
-        try {
-            int id = std::stoi(argv[2]);
-            int priority = std::stoi(argv[3]);
-            std::string actionStr = argv[4];
-            std::string name = argv[5];
-            std::string protoStr = argv[6];
-            int port = std::stoi(argv[7]);
-            std::string cidr = argv[8];
-            std::string dirStr = argv[9];
-
-            FirewallRule* existing = ruleManager.findRuleById(id);
-            if (!existing) {
-                std::cout << "{\"status\": \"error\", \"message\": \"Rule ID not found\"}\n";
-                return 1;
-            }
-            bool wasEnabled = existing->isEnabled();
-
-            ActionType act = ActionType::BLOCK;
-            if (actionStr == "ALLOW") act = ActionType::ALLOW;
-            else if (actionStr == "REJECT") act = ActionType::REJECT;
-            else if (actionStr == "LOG") act = ActionType::LOG;
-
-            FirewallRule rule(id, priority, wasEnabled, name, act);
-
-            if (protoStr != "ANY") {
-                ProtocolMatch pm = ProtocolMatch::ANY;
-                if (protoStr == "TCP") pm = ProtocolMatch::TCP;
-                else if (protoStr == "UDP") pm = ProtocolMatch::UDP;
-                else if (protoStr == "ICMP") pm = ProtocolMatch::ICMP;
-                rule.addCondition(std::make_unique<ProtocolCondition>(pm));
-            }
-
-            if (port > 0 && port <= 65535) {
-                rule.addCondition(std::make_unique<PortCondition>(static_cast<uint16_t>(port), PortField::DESTINATION));
-            }
-
-            if (cidr != "ANY" && !cidr.empty()) {
-                rule.addCondition(std::make_unique<IPCondition>(cidr, IPField::SOURCE));
-            }
-
-            if (dirStr != "ANY") {
-                DirectionMatch dm = (dirStr == "OUTBOUND") ? DirectionMatch::OUTBOUND : DirectionMatch::INBOUND;
-                rule.addCondition(std::make_unique<DirectionCondition>(dm));
-            }
-
-            if (!ruleManager.updateRule(std::move(rule))) {
-                std::cout << "{\"status\": \"error\", \"message\": \"Failed to update rule (0 conditions or not found)\"}\n";
-                return 1;
-            }
-
-            std::string saveErr;
-            ConfigurationManager::saveConfiguration(confPath, ruleManager, saveErr);
-            std::cout << "{\"status\": \"success\", \"ruleId\": " << id << "}\n";
-            return 0;
-        } catch (const std::exception& e) {
-            std::cout << "{\"status\": \"error\", \"message\": \"" << e.what() << "\"}\n";
-            return 1;
+            return jsonError(e.what());
         }
     }
 

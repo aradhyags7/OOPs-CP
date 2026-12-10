@@ -23,6 +23,15 @@ void SimulationRunner::printResultRow(const EvaluationResult& res, const Packet&
               << " (Rule #" << std::setw(2) << res.matchedRuleId << " - " << res.matchedRuleName << ")\n";
 }
 
+EvaluationResult SimulationRunner::evaluate(const Packet& packet, const char* label) {
+    EvaluationResult result = engine.processPacket(packet);
+    printResultRow(result, packet);
+    if (observations) {
+        observations->push_back({label, packet, result});
+    }
+    return result;
+}
+
 void SimulationRunner::runScenarioA_BasicFiltering() {
     printHeader("SCENARIO A: BASIC FILTERING (ALLOW HTTPS, BLOCK SPECIFIC IP, DEFAULT DENY)");
 
@@ -48,9 +57,9 @@ void SimulationRunner::runScenarioA_BasicFiltering() {
     Packet p2(2, Packet::parseIPv4("198.51.100.45"), Packet::parseIPv4("192.0.2.1"), 8080, 80, Protocol::TCP, Direction::INBOUND, 100);
     Packet p3(3, Packet::parseIPv4("172.16.0.5"), Packet::parseIPv4("192.0.2.1"), 4321, 8080, Protocol::TCP, Direction::INBOUND, 100);
 
-    printResultRow(engine.processPacket(p1), p1);
-    printResultRow(engine.processPacket(p2), p2);
-    printResultRow(engine.processPacket(p3), p3);
+    evaluate(p1, "Inbound HTTPS");
+    evaluate(p2, "Blocked source host");
+    evaluate(p3, "Unmatched destination port");
 
     engine.getStatistics().printSummary();
 }
@@ -81,9 +90,9 @@ void SimulationRunner::runScenarioB_PortFiltering() {
     Packet p2 = PacketGenerator::createTelnet(102, "203.0.113.5", "192.168.1.1", Direction::INBOUND);
     Packet p3 = PacketGenerator::createPing(103, "192.168.1.50", "8.8.8.8", Direction::OUTBOUND);
 
-    printResultRow(engine.processPacket(p1), p1);
-    printResultRow(engine.processPacket(p2), p2);
-    printResultRow(engine.processPacket(p3), p3);
+    evaluate(p1, "Outbound DNS");
+    evaluate(p2, "Inbound Telnet");
+    evaluate(p3, "Outbound ICMP");
 
     engine.getStatistics().printSummary();
 }
@@ -110,12 +119,12 @@ void SimulationRunner::runScenarioC_RulePriority() {
 
     Packet pkt = PacketGenerator::createSSH(201, "192.168.1.50", "10.0.0.1", Direction::INBOUND);
     std::cout << "\nEvaluating Packet from 192.168.1.50 under Priority 10 vs 20:\n";
-    printResultRow(engine.processPacket(pkt), pkt);
+    evaluate(pkt, "Host allow first · priority 10");
 
     std::cout << "\n[Step 2] Inverting Priorities (Block Subnet Priority 5, Allow Host Priority 10):\n";
     rm.modifyRulePriority(2, 5); // Subnet block now has higher priority!
 
-    printResultRow(engine.processPacket(pkt), pkt);
+    evaluate(pkt, "Subnet block first · priority 5");
     std::cout << "Observed Behavior: With higher priority, the Subnet Block rule matched first!\n";
 }
 
@@ -142,10 +151,10 @@ void SimulationRunner::runScenarioD_SubnetFiltering() {
     Packet p3(303, Packet::parseIPv4("172.16.50.15"), Packet::parseIPv4("192.0.2.1"), 5002, 80, Protocol::TCP, Direction::INBOUND);
     Packet p4(304, Packet::parseIPv4("172.16.51.15"), Packet::parseIPv4("192.0.2.1"), 5003, 80, Protocol::TCP, Direction::INBOUND);
 
-    printResultRow(engine.processPacket(p1), p1);
-    printResultRow(engine.processPacket(p2), p2);
-    printResultRow(engine.processPacket(p3), p3);
-    printResultRow(engine.processPacket(p4), p4);
+    evaluate(p1, "Inside the allowed /16");
+    evaluate(p2, "Near the end of the allowed /16");
+    evaluate(p3, "Inside the blocked /24");
+    evaluate(p4, "Outside the blocked /24");
 }
 
 void SimulationRunner::runScenarioE_AuditLogging() {
@@ -169,8 +178,7 @@ void SimulationRunner::runScenarioE_AuditLogging() {
     Packet p1 = PacketGenerator::createTelnet(401, "192.168.1.100", "10.0.0.1", Direction::INBOUND);
 
     std::cout << "Injecting Telnet packet to verify Audit Tap + Terminal Action pipeline:\n";
-    EvaluationResult res = engine.processPacket(p1);
-    printResultRow(res, p1);
+    EvaluationResult res = evaluate(p1, "Telnet audit and verdict");
 
     std::cout << "Non-Terminal Log Taps Triggered: " << res.loggedRuleIds.size() << " (Rule ID: ";
     for (int id : res.loggedRuleIds) std::cout << id << " ";
@@ -179,7 +187,7 @@ void SimulationRunner::runScenarioE_AuditLogging() {
     std::cout << "Notice: Log tap executed without prematurely halting the evaluation chain!\n";
 }
 
-void SimulationRunner::runScenarioF_ConfigurationPersistence() {
+ConfigurationTrial SimulationRunner::runScenarioF_ConfigurationPersistence() {
     printHeader("SCENARIO F: CONFIGURATION PERSISTENCE & TRANSACTIONAL ROLLBACK");
 
     RuleManager& rm = engine.getRuleManager();
@@ -195,23 +203,21 @@ void SimulationRunner::runScenarioF_ConfigurationPersistence() {
     }
 
     std::cout << "\n[Step 2] Testing Transactional Rollback on Malformed Configuration...\n";
-    std::string badFile = "rules/malformed_test.conf";
-    {
-        std::ofstream bad(badFile);
-        bad << "RULE 99 10 1 ALLOW \"Broken Rule\"\n";
-        bad << "  COND IP SRC 192.168.1.300\n"; // Invalid IP octet!
-        bad << "END_RULE\n";
-    }
-
     size_t countBefore = rm.size();
-    bool badOk = ConfigurationManager::loadConfiguration(badFile, rm, err);
+    std::ifstream fixture("rules/malformed_test.conf");
+    bool fixtureExists = fixture.is_open();
+    fixture.close();
+    bool badOk = ConfigurationManager::loadConfiguration("rules/malformed_test.conf", rm, err);
     std::cout << "Loading Invalid File Result: " << (badOk ? "Allowed (Unexpected)" : "Rejected (Expected)") << "\n";
     std::cout << "Reported Error: " << err << "\n";
     std::cout << "Rule Count Before: " << countBefore << " | Rule Count After: " << rm.size() << "\n";
-    std::cout << "Result: Active rules preserved intact. Transaction rollback verified!\n";
+    const bool rejected = fixtureExists && !badOk;
+    const bool verified = ok && rejected && countBefore == rm.size();
+    std::cout << "Result: " << (verified ? "Active rules preserved." : "Rollback could not be verified.") << "\n";
+    return {ok, rejected, countBefore, rm.size(), err};
 }
 
-void SimulationRunner::runScenarioG_BatchBenchmark(size_t packetCount) {
+double SimulationRunner::runScenarioG_BatchBenchmark(size_t packetCount) {
     printHeader("SCENARIO G: HIGH-VOLUME BATCH EVALUATION BENCHMARK");
 
     RuleManager& rm = engine.getRuleManager();
@@ -230,11 +236,11 @@ void SimulationRunner::runScenarioG_BatchBenchmark(size_t packetCount) {
 
     std::cout << "Executing batch inspection pipeline across " << rm.size() << " security rules...\n";
 
-    auto start = std::chrono::high_resolution_clock::now();
+    auto start = std::chrono::steady_clock::now();
     for (const auto& pkt : packets) {
         engine.processPacket(pkt);
     }
-    auto end = std::chrono::high_resolution_clock::now();
+    auto end = std::chrono::steady_clock::now();
 
     std::chrono::duration<double> elapsed = end - start;
     double sec = elapsed.count();
@@ -253,4 +259,5 @@ void SimulationRunner::runScenarioG_BatchBenchmark(size_t packetCount) {
     engine.getLogger().setCsvOutput(true);
 
     engine.getStatistics().printSummary();
+    return sec;
 }

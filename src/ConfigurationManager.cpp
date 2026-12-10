@@ -1,5 +1,7 @@
 #include "ConfigurationManager.hpp"
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -29,6 +31,79 @@ std::string ConfigurationManager::extractQuotedString(const std::string& line) {
     auto secondQuote = line.find('\"', firstQuote + 1);
     if (secondQuote == std::string::npos) return "";
     return line.substr(firstQuote + 1, secondQuote - firstQuote - 1);
+}
+
+std::unique_ptr<RuleCondition> ConfigurationManager::parseCondition(const std::string& specification) {
+    const auto tokens = splitTokens(specification);
+    if (tokens.size() == 3 && (tokens[1] == "SRC" || tokens[1] == "DST")) {
+        const bool source = tokens[1] == "SRC";
+        if (tokens[0] == "IP") {
+            return std::make_unique<IPCondition>(tokens[2], source ? IPField::SOURCE : IPField::DESTINATION);
+        }
+        if (tokens[0] == "PORT") {
+            const auto field = source ? PortField::SOURCE : PortField::DESTINATION;
+            const auto parsePort = [](const std::string& value) {
+                size_t consumed = 0;
+                int port = std::stoi(value, &consumed);
+                if (consumed != value.size() || port < 0 || port > 65535) {
+                    throw std::invalid_argument("Ports must be integers from 0 through 65535");
+                }
+                return static_cast<uint16_t>(port);
+            };
+            const auto dash = tokens[2].find('-');
+            if (dash == std::string::npos) {
+                return std::make_unique<PortCondition>(parsePort(tokens[2]), field);
+            }
+            return std::make_unique<PortCondition>(parsePort(tokens[2].substr(0, dash)),
+                                                   parsePort(tokens[2].substr(dash + 1)), field);
+        }
+    }
+    if (tokens.size() == 2) {
+        const auto& value = tokens[1];
+        if (tokens[0] == "PROTO") {
+            if (value == "TCP") return std::make_unique<ProtocolCondition>(ProtocolMatch::TCP);
+            if (value == "UDP") return std::make_unique<ProtocolCondition>(ProtocolMatch::UDP);
+            if (value == "ICMP") return std::make_unique<ProtocolCondition>(ProtocolMatch::ICMP);
+            if (value == "ANY") return std::make_unique<ProtocolCondition>(ProtocolMatch::ANY);
+        }
+        if (tokens[0] == "DIR") {
+            if (value == "INBOUND") return std::make_unique<DirectionCondition>(DirectionMatch::INBOUND);
+            if (value == "OUTBOUND") return std::make_unique<DirectionCondition>(DirectionMatch::OUTBOUND);
+            if (value == "ANY") return std::make_unique<DirectionCondition>(DirectionMatch::ANY);
+        }
+    }
+    throw std::invalid_argument("Invalid condition: " + specification);
+}
+
+std::string ConfigurationManager::describeCondition(const RuleCondition& condition) {
+    if (const auto* ip = dynamic_cast<const IPCondition*>(&condition)) {
+        return std::string(ip->getTargetField() == IPField::SOURCE ? "IP SRC " : "IP DST ")
+               + Packet::ipToString(ip->getNetworkIP()) + "/" + std::to_string(ip->getPrefix());
+    }
+    if (const auto* port = dynamic_cast<const PortCondition*>(&condition)) {
+        std::string result = port->getTargetField() == PortField::SOURCE ? "PORT SRC " : "PORT DST ";
+        result += std::to_string(port->getMinPort());
+        if (port->getMinPort() != port->getMaxPort()) {
+            result += "-" + std::to_string(port->getMaxPort());
+        }
+        return result;
+    }
+    if (const auto* protocol = dynamic_cast<const ProtocolCondition*>(&condition)) {
+        switch (protocol->getProtocolMatch()) {
+            case ProtocolMatch::TCP: return "PROTO TCP";
+            case ProtocolMatch::UDP: return "PROTO UDP";
+            case ProtocolMatch::ICMP: return "PROTO ICMP";
+            case ProtocolMatch::ANY: return "PROTO ANY";
+        }
+    }
+    if (const auto* direction = dynamic_cast<const DirectionCondition*>(&condition)) {
+        switch (direction->getDirectionMatch()) {
+            case DirectionMatch::INBOUND: return "DIR INBOUND";
+            case DirectionMatch::OUTBOUND: return "DIR OUTBOUND";
+            case DirectionMatch::ANY: return "DIR ANY";
+        }
+    }
+    return "";
 }
 
 bool ConfigurationManager::loadConfiguration(const std::string& filePath,
@@ -113,62 +188,9 @@ bool ConfigurationManager::loadConfiguration(const std::string& filePath,
                 return false;
             }
 
-            if (tokens.size() < 3) {
-                errorMessage = "Syntax Error at line " + std::to_string(lineNum) + ": Insufficient COND arguments";
-                return false;
-            }
-
-            std::string condType = tokens[1];
             try {
-                if (condType == "IP") {
-                    if (tokens.size() < 4) {
-                        errorMessage = "Syntax Error at line " + std::to_string(lineNum) + ": Expected COND IP <SRC|DST> <ip_or_cidr>";
-                        return false;
-                    }
-                    IPField f = (tokens[2] == "SRC") ? IPField::SOURCE : IPField::DESTINATION;
-                    currentConditions.push_back(std::make_unique<IPCondition>(tokens[3], f));
-                } else if (condType == "PORT") {
-                    if (tokens.size() < 4) {
-                        errorMessage = "Syntax Error at line " + std::to_string(lineNum) + ": Expected COND PORT <SRC|DST> <port_or_range>";
-                        return false;
-                    }
-                    PortField f = (tokens[2] == "SRC") ? PortField::SOURCE : PortField::DESTINATION;
-                    auto dash = tokens[3].find('-');
-                    if (dash != std::string::npos) {
-                        uint16_t minP = static_cast<uint16_t>(std::stoi(tokens[3].substr(0, dash)));
-                        uint16_t maxP = static_cast<uint16_t>(std::stoi(tokens[3].substr(dash + 1)));
-                        currentConditions.push_back(std::make_unique<PortCondition>(minP, maxP, f));
-                    } else {
-                        uint16_t p = static_cast<uint16_t>(std::stoi(tokens[3]));
-                        currentConditions.push_back(std::make_unique<PortCondition>(p, f));
-                    }
-                } else if (condType == "PROTO") {
-                    std::string pStr = tokens[2];
-                    ProtocolMatch pm = ProtocolMatch::ANY;
-                    if (pStr == "TCP") pm = ProtocolMatch::TCP;
-                    else if (pStr == "UDP") pm = ProtocolMatch::UDP;
-                    else if (pStr == "ICMP") pm = ProtocolMatch::ICMP;
-                    else if (pStr == "ANY") pm = ProtocolMatch::ANY;
-                    else {
-                        errorMessage = "Syntax Error at line " + std::to_string(lineNum) + ": Unknown Protocol '" + pStr + "'";
-                        return false;
-                    }
-                    currentConditions.push_back(std::make_unique<ProtocolCondition>(pm));
-                } else if (condType == "DIR") {
-                    std::string dStr = tokens[2];
-                    DirectionMatch dm = DirectionMatch::ANY;
-                    if (dStr == "INBOUND") dm = DirectionMatch::INBOUND;
-                    else if (dStr == "OUTBOUND") dm = DirectionMatch::OUTBOUND;
-                    else if (dStr == "ANY") dm = DirectionMatch::ANY;
-                    else {
-                        errorMessage = "Syntax Error at line " + std::to_string(lineNum) + ": Unknown Direction '" + dStr + "'";
-                        return false;
-                    }
-                    currentConditions.push_back(std::make_unique<DirectionCondition>(dm));
-                } else {
-                    errorMessage = "Syntax Error at line " + std::to_string(lineNum) + ": Unknown Condition Type '" + condType + "'";
-                    return false;
-                }
+                const auto comment = trimmed.find('#', 4);
+                currentConditions.push_back(parseCondition(trimmed.substr(4, comment - 4)));
             } catch (const std::exception& e) {
                 errorMessage = "Condition Validation Error at line " + std::to_string(lineNum) + ": " + e.what();
                 return false;
@@ -209,12 +231,7 @@ bool ConfigurationManager::loadConfiguration(const std::string& filePath,
 bool ConfigurationManager::saveConfiguration(const std::string& filePath,
                                              const RuleManager& sourceManager,
                                              std::string& errorMessage) {
-    std::ofstream file(filePath);
-    if (!file.is_open()) {
-        errorMessage = "Unable to open file for writing: '" + filePath + "'";
-        return false;
-    }
-
+    std::ostringstream file;
     file << "# ========================================================\n";
     file << "# Firewall Rule Policy Configuration Export\n";
     file << "# Generated by Firewall Rule Engine (C++17)\n";
@@ -225,38 +242,37 @@ bool ConfigurationManager::saveConfiguration(const std::string& filePath,
              << (r.isEnabled() ? "1" : "0") << " " << r.getActionString() << " \""
              << r.getName() << "\"\n";
 
-        for (const auto& cond : r.getConditions()) {
-            if (auto ipC = dynamic_cast<const IPCondition*>(cond.get())) {
-                file << "  COND IP " << (ipC->getTargetField() == IPField::SOURCE ? "SRC " : "DST ")
-                     << Packet::ipToString(ipC->getNetworkIP()) << "/" << ipC->getPrefix() << "\n";
-            } else if (auto portC = dynamic_cast<const PortCondition*>(cond.get())) {
-                file << "  COND PORT " << (portC->getTargetField() == PortField::SOURCE ? "SRC " : "DST ");
-                if (portC->getMinPort() == portC->getMaxPort()) {
-                    file << portC->getMinPort() << "\n";
-                } else {
-                    file << portC->getMinPort() << "-" << portC->getMaxPort() << "\n";
-                }
-            } else if (auto protoC = dynamic_cast<const ProtocolCondition*>(cond.get())) {
-                file << "  COND PROTO ";
-                switch (protoC->getProtocolMatch()) {
-                    case ProtocolMatch::TCP:  file << "TCP\n"; break;
-                    case ProtocolMatch::UDP:  file << "UDP\n"; break;
-                    case ProtocolMatch::ICMP: file << "ICMP\n"; break;
-                    case ProtocolMatch::ANY:  file << "ANY\n"; break;
-                }
-            } else if (auto dirC = dynamic_cast<const DirectionCondition*>(cond.get())) {
-                file << "  COND DIR ";
-                switch (dirC->getDirectionMatch()) {
-                    case DirectionMatch::INBOUND:  file << "INBOUND\n"; break;
-                    case DirectionMatch::OUTBOUND: file << "OUTBOUND\n"; break;
-                    case DirectionMatch::ANY:      file << "ANY\n"; break;
-                }
+        for (const auto& condition : r.getConditions()) {
+            const auto specification = describeCondition(*condition);
+            if (specification.empty()) {
+                errorMessage = "Cannot save an unknown condition type";
+                return false;
             }
+            file << "  COND " << specification << "\n";
         }
 
         file << "END_RULE\n\n";
     }
 
-    file.close();
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto pendingPath = filePath + "." + std::to_string(nonce) + ".tmp";
+    std::ofstream pending(pendingPath);
+    pending << file.str();
+    pending.close();
+    if (!pending) {
+        errorMessage = "Unable to write configuration: '" + filePath + "'";
+        std::error_code ignored;
+        std::filesystem::remove(pendingPath, ignored);
+        return false;
+    }
+
+    std::error_code error;
+    std::filesystem::rename(pendingPath, filePath, error);
+    if (error) {
+        errorMessage = "Unable to replace configuration: " + error.message();
+        std::error_code ignored;
+        std::filesystem::remove(pendingPath, ignored);
+        return false;
+    }
     return true;
 }
